@@ -10,7 +10,7 @@ import { Folder, Plus, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useBrandEnvironment } from "@/components/BrandEnvironmentProvider";
-import { createSession, searchSessions, listSessionArchive, listSessions, patchSession, qk } from "../api";
+import { createSession, listPendingSessions, searchSessions, listSessionArchive, listSessions, patchSession, qk } from "../api";
 import type { SessionRow } from "../schemas";
 import { MemoryPanel } from "./MemoryPanel";
 import { usePendingSessions } from "../usePendingSessions";
@@ -107,7 +107,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
   const queryClient = useQueryClient();
   const { brandId } = useBrandEnvironment();
   const [pendingParam, setPendingParam] = useQueryState("pending");
-  const pendingOnly = pendingParam === "1";
+  const pricingOnly = pendingParam === "1";
   const [pendingLimit, setPendingLimit] = useState(50);
   const pending = usePendingSessions(brandId, pendingLimit);
   const pendingCount = pending.data?.pending_count;
@@ -119,13 +119,6 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
     return () => clearTimeout(timer);
   }, [search]);
-  const searching = !pendingOnly && Boolean(search.trim());
-  const searchResults = useQuery({
-    queryKey: [...qk.sessions(brandId), "search", debouncedSearch, searchLimit, originFilter],
-    queryFn: () => searchSessions(brandId, debouncedSearch, searchLimit, originFilter),
-    enabled: !pendingOnly && Boolean(debouncedSearch),
-  });
-  const waitingForSearch = searching && (search.trim() !== debouncedSearch || searchResults.isFetching);
   const [amountDrafts, setAmountDrafts] = useState<Record<string, string>>({});
   const [orderDrafts, setOrderDrafts] = useState<Record<string, string>>({});
   const now = new Date();
@@ -141,6 +134,40 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
     },
   });
   const isAdmin = auth.data?.area === "administracion";
+  const showUnsent = brandId === "casa" && auth.data?.area === "personal";
+  const unsentOnly = showUnsent && pendingParam === "send";
+  const waitingOnly = showUnsent && pendingParam === "waiting";
+  const ordersOnly = showUnsent && pendingParam === "orders";
+  const pendingOnly = pricingOnly || unsentOnly || waitingOnly || ordersOnly;
+  const [unsentLimit, setUnsentLimit] = useState(50);
+  const unsent = useQuery({
+    queryKey: [...qk.sessions(brandId), "unsent", auth.data?.user, unsentLimit],
+    queryFn: () => listPendingSessions(brandId, unsentLimit, "send"),
+    enabled: showUnsent,
+    refetchInterval: 30_000,
+  });
+  const unsentCount = unsent.data?.pending_count;
+  const [waitingLimit, setWaitingLimit] = useState(50);
+  const waiting = useQuery({
+    queryKey: [...qk.sessions(brandId), "waiting", auth.data?.user, waitingLimit],
+    queryFn: () => listPendingSessions(brandId, waitingLimit, "waiting"),
+    enabled: showUnsent,
+    refetchInterval: 30_000,
+  });
+  const [ordersLimit, setOrdersLimit] = useState(50);
+  const orders = useQuery({
+    queryKey: [...qk.sessions(brandId), "orders", auth.data?.user, ordersLimit],
+    queryFn: () => listPendingSessions(brandId, ordersLimit, "orders"),
+    enabled: showUnsent,
+    refetchInterval: 30_000,
+  });
+  const searching = !pendingOnly && Boolean(search.trim());
+  const searchResults = useQuery({
+    queryKey: [...qk.sessions(brandId), "search", debouncedSearch, searchLimit, originFilter],
+    queryFn: () => searchSessions(brandId, debouncedSearch, searchLimit, originFilter),
+    enabled: !pendingOnly && Boolean(debouncedSearch),
+  });
+  const waitingForSearch = searching && (search.trim() !== debouncedSearch || searchResults.isFetching);
 
   const sessions = useQuery({
     queryKey: [...qk.sessions(brandId), originFilter],
@@ -167,10 +194,12 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
   const statusMutation = useMutation({
     mutationFn: ({ id, fields }: { id: string; fields: Parameters<typeof patchSession>[1] }) =>
       patchSession(id, fields),
-    onSuccess: (s) => {
+    onSuccess: (s, { fields }) => {
       queryClient.invalidateQueries({ queryKey: qk.sessions(brandId) });
       queryClient.invalidateQueries({ queryKey: qk.sessionArchive(2026, brandId) });
       queryClient.setQueryData(qk.session(s.id), s);
+      if (unsentOnly && fields.client_sent === true && s.client_sent) setPendingParam("waiting");
+      if (waitingOnly && fields.order_number && s.order_number && s.deposit_amount) setPendingParam("orders");
     },
   });
 
@@ -182,7 +211,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
     if (s.client_accepted === "yes" && s.deposit_amount) return "Produccion";
     if (s.client_accepted === "yes") return "Seña";
     if (s.client_accepted === "no") return "No aceptada";
-    if (s.client_sent) return "Respuesta cliente";
+    if (s.client_sent) return brandId === "casa" ? "Seña" : "Respuesta cliente";
     if (s.approval_status === "approved") return "Envio al cliente";
     return "Aprobacion interna";
   }
@@ -192,7 +221,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
       isRequestComplete(s),
       s.approval_status === "approved",
       s.client_sent,
-      s.client_accepted === "yes",
+      ...(brandId === "casa" ? [] : [s.client_accepted === "yes"]),
       s.client_accepted === "yes" && !!s.deposit_amount,
       s.client_accepted === "yes" && !!s.deposit_amount && !!s.order_number,
       s.ready_to_deliver,
@@ -222,14 +251,23 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
     setAmountDrafts((prev) => ({ ...prev, [key]: value }));
   }
 
-  function saveAmount(id: string, field: "deposit_amount" | "final_payment_amount", value: string) {
-    const parsed = value.trim() ? Number(value) : null;
-    if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0)) return;
+  function saveDeposit(s: SessionRow, value: string) {
+    const parsed = Number(value.trim().replace(",", "."));
+    const paperOrder = brandId === "casa";
+    const orderNumber = orderDraft(s).trim();
+    const directDeposit = paperOrder && s.client_accepted === "pending";
+    if (!Number.isFinite(parsed) || parsed <= 0 || (paperOrder && !orderNumber) || (directDeposit && !s.client_sent)) return;
     statusMutation.mutate({
-      id,
-      fields: field === "deposit_amount"
-        ? { deposit_amount: parsed, payment_status: parsed ? "deposit" : "none" }
-        : { final_payment_amount: parsed },
+      id: s.id,
+      fields: {
+        deposit_amount: parsed,
+        payment_status: "deposit",
+        ...(paperOrder ? { order_number: orderNumber } : {}),
+        ...(directDeposit ? {
+          client_accepted: "yes",
+          confirmed_quote_keys: s.confirmed_quote_keys.length > 0 ? s.confirmed_quote_keys : s.product_keys,
+        } : {}),
+      },
     });
   }
 
@@ -284,8 +322,8 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           </button>
         </div>
       );
-    } else if (s.client_accepted === "pending") {
-      if ((brandId === "casa" || s.brand_id === "pirone")) {
+    } else if (s.client_accepted === "pending" && brandId !== "casa") {
+      if (s.brand_id === "pirone") {
         control = (
           <div className="flex gap-1">
             <button
@@ -337,26 +375,39 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           Reabrir
         </button>
       );
-    } else if (s.client_accepted === "yes" && !s.deposit_amount && (brandId === "casa" || s.brand_id === "pirone")) {
+    } else if ((s.client_accepted === "yes" || (brandId === "casa" && s.client_accepted === "pending" && s.client_sent)) && !s.deposit_amount && (brandId === "casa" || s.brand_id === "pirone")) {
+      const paperOrder = brandId === "casa";
+      const validAmount = Number(deposit.trim().replace(",", "."));
       control = (
-        <div className="flex items-center gap-1">
+        <div className={paperOrder ? "grid gap-1" : "flex items-center gap-1"}>
           <input
             value={deposit}
             onChange={(e) => setAmountDraft(s.id, "deposit_amount", e.target.value)}
             onClick={(e) => e.stopPropagation()}
             className="h-7 min-w-0 flex-1 rounded border bg-background px-2 text-xs"
             inputMode="decimal"
-            placeholder="Seña"
+            placeholder="Importe de seña"
+            aria-label="Importe de seña"
+            title={brandId === "casa" && s.client_accepted === "pending" && s.confirmed_quote_keys.length === 0 ? "Se aplica a todos los productos. Para una seña parcial, seleccioná los productos en la cotización." : undefined}
           />
+          {paperOrder && <input
+            value={orderDraft(s)}
+            onChange={(e) => setOrderDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))}
+            onClick={(e) => e.stopPropagation()}
+            className="h-7 min-w-0 rounded border bg-background px-2 text-xs"
+            placeholder="N.º de orden en papel"
+            aria-label="Número de orden en papel"
+          />}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              saveAmount(s.id, "deposit_amount", deposit);
+              saveDeposit(s, deposit);
             }}
-            className={primaryButton}
+            disabled={statusMutation.isPending || !Number.isFinite(validAmount) || validAmount <= 0 || (paperOrder && !orderDraft(s).trim())}
+            className={`${primaryButton} disabled:opacity-50`}
           >
-            OK
+            {paperOrder ? "Guardar seña y orden" : "Guardar seña"}
           </button>
         </div>
       );
@@ -484,16 +535,44 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
         <button type="button" aria-pressed={!pendingOnly} className={`min-h-10 rounded border px-2 text-xs font-semibold ${!pendingOnly ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted"}`} onClick={() => { setPendingParam(null); setSearch(""); setDebouncedSearch(""); }}>Todas por mes</button>
         <button
           type="button"
-          aria-pressed={pendingOnly}
-          className={`flex min-h-10 w-full items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold focus-visible:outline-2 focus-visible:outline-primary ${pendingOnly ? "border-red-300 bg-red-50 text-red-800" : "hover:bg-muted"}`}
+          aria-pressed={pricingOnly}
+          className={`flex min-h-10 w-full items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold focus-visible:outline-2 focus-visible:outline-primary ${pricingOnly ? "border-red-300 bg-red-50 text-red-800" : "hover:bg-muted"}`}
           onClick={() => { setPendingParam("1"); setSearch(""); setDebouncedSearch(""); }}
         >
           <span>Falta cotizar</span>
           {pendingCount !== undefined && pendingCount > 0 && <span className="flex min-h-6 min-w-6 items-center justify-center rounded-full bg-red-600 px-1.5 font-bold text-white">{pendingCount}</span>}
           {pendingCount === 0 && <span className="text-muted-foreground">0</span>}
         </button>
+        {showUnsent && <button
+          type="button"
+          aria-pressed={unsentOnly}
+          className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold focus-visible:outline-2 focus-visible:outline-primary ${unsentOnly ? "border-red-300 bg-red-50 text-red-800" : "hover:bg-muted"}`}
+          onClick={() => { setPendingParam("send"); setSearch(""); setDebouncedSearch(""); }}
+        >
+          <span>Falta enviar al cliente</span>
+          {unsentCount !== undefined && unsentCount > 0 && <span className="flex min-h-6 min-w-6 items-center justify-center rounded-full bg-red-600 px-1.5 font-bold text-white">{unsentCount}</span>}
+          {unsentCount === 0 && <span className="text-muted-foreground">0</span>}
+        </button>}
+        {showUnsent && <button
+          type="button"
+          aria-pressed={waitingOnly}
+          className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold ${waitingOnly ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted"}`}
+          onClick={() => { setPendingParam("waiting"); setSearch(""); setDebouncedSearch(""); }}
+        >
+          <span>Esperando al cliente</span>
+          {waiting.data && <span className="rounded-full bg-muted px-1.5 text-muted-foreground">{waiting.data.pending_count}</span>}
+        </button>}
+        {showUnsent && <button
+          type="button"
+          aria-pressed={ordersOnly}
+          className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold ${ordersOnly ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted"}`}
+          onClick={() => { setPendingParam("orders"); setSearch(""); setDebouncedSearch(""); }}
+        >
+          <span>Orden en curso</span>
+          {orders.data && <span className="rounded-full bg-muted px-1.5 text-muted-foreground">{orders.data.pending_count}</span>}
+        </button>}
         </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">{pendingOnly ? "Pedidos sin precio completo desde septiembre de 2026, sin licitaciones." : "Mes actual y archivo mensual. Cada pedido muestra su estado de precio."}</p>
+        <p className="mt-2 text-[11px] text-muted-foreground">{ordersOnly ? "Tus órdenes con seña. Al entregarlas y cobrar el saldo, quedan en el historial." : waitingOnly ? "Tus cotizaciones enviadas sin seña durante los primeros 30 días. Después siguen en el historial." : unsentOnly ? "Tus pedidos con precio completo que aún no se marcaron como enviados." : pricingOnly ? "Pedidos sin precio completo desde septiembre de 2026, sin licitaciones." : "Mes actual y archivo mensual. Cada pedido muestra su estado de precio."}</p>
         {pending.error && <button type="button" className="mt-1 text-xs text-destructive underline" onClick={() => pending.refetch()}>No se pudieron cargar los pendientes. Reintentar</button>}
         <div className="relative mt-3">
           <Search aria-hidden="true" className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
@@ -503,10 +582,10 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
       </div>
       <div className="flex-1 overflow-y-auto p-3">
         <div className="text-xs uppercase font-semibold text-muted-foreground mb-2">
-          {pendingOnly ? "Pendientes desde septiembre de 2026" : searching ? "Resultados en todo el historial" : monthLabel(currentYear, currentMonth)}
+          {ordersOnly ? "Órdenes en curso" : waitingOnly ? "Esperando al cliente" : unsentOnly ? "Pendientes de envío" : pricingOnly ? "Pendientes desde septiembre de 2026" : searching ? "Resultados en todo el historial" : monthLabel(currentYear, currentMonth)}
         </div>
         <ul className="space-y-1">
-          {(pendingOnly ? pending.data?.sessions : searching ? (waitingForSearch ? [] : searchResults.data?.sessions) : sessions.data)?.map((s, index, rows) => (
+          {(ordersOnly ? orders.data?.sessions : waitingOnly ? waiting.data?.sessions : unsentOnly ? unsent.data?.sessions : pricingOnly ? pending.data?.sessions : searching ? (waitingForSearch ? [] : searchResults.data?.sessions) : sessions.data)?.map((s, index, rows) => (
             <li key={s.id}>
               {pendingOnly && (index === 0 || rows[index - 1].folder !== s.folder) && <h3 className="mb-2 mt-4 text-xs font-semibold uppercase text-muted-foreground">{monthLabel(s.year, s.month)}</h3>}
               <div
@@ -533,7 +612,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
                   )}
                   {!isAdmin && (
                     <div className="text-[10px] text-muted-foreground truncate">
-                      {depositSummary(s) || currentStep(s)}
+                      {ordersOnly ? currentStep(s) : depositSummary(s) || currentStep(s)}
                     </div>
                   )}
                   <div className="text-[10px] text-muted-foreground">
@@ -556,10 +635,22 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           </div>
         )}
 
-        {pendingOnly && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+        {pricingOnly && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
           {pending.isPending ? "Cargando pendientes…" : pending.error ? "No se pudieron cargar los pendientes." : pendingCount === 0 ? "No hay cotizaciones pendientes de precio." : `${pendingCount} cotizaciones pendientes de precio`}
         </div>}
-        {pendingOnly && pending.data?.has_more && <Button variant="outline" size="sm" onClick={() => setPendingLimit((limit) => limit + 50)}>Ver más pendientes</Button>}
+        {pricingOnly && pending.data?.has_more && <Button variant="outline" size="sm" onClick={() => setPendingLimit((limit) => limit + 50)}>Ver más pendientes</Button>}
+        {unsentOnly && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+          {unsent.isPending ? "Cargando pedidos por enviar…" : unsent.error ? <button type="button" className="text-destructive underline" onClick={() => unsent.refetch()}>No se pudieron cargar los pedidos. Reintentar</button> : unsentCount === 0 ? "No hay cotizaciones pendientes de envío." : `${unsentCount} cotizaciones pendientes de envío`}
+        </div>}
+        {unsentOnly && unsent.data?.has_more && <Button variant="outline" size="sm" onClick={() => setUnsentLimit((limit) => limit + 50)}>Ver más pendientes</Button>}
+        {waitingOnly && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+          {waiting.isPending ? "Cargando cotizaciones…" : waiting.error ? <button type="button" className="text-destructive underline" onClick={() => waiting.refetch()}>No se pudieron cargar las cotizaciones. Reintentar</button> : waiting.data?.pending_count === 0 ? "No hay cotizaciones esperando al cliente." : `${waiting.data?.pending_count} cotizaciones esperando al cliente`}
+        </div>}
+        {waitingOnly && waiting.data?.has_more && <Button variant="outline" size="sm" onClick={() => setWaitingLimit((limit) => limit + 50)}>Ver más cotizaciones</Button>}
+        {ordersOnly && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
+          {orders.isPending ? "Cargando órdenes…" : orders.error ? <button type="button" className="text-destructive underline" onClick={() => orders.refetch()}>No se pudieron cargar las órdenes. Reintentar</button> : orders.data?.pending_count === 0 ? "No hay órdenes en curso." : `${orders.data?.pending_count} órdenes en curso`}
+        </div>}
+        {ordersOnly && orders.data?.has_more && <Button variant="outline" size="sm" onClick={() => setOrdersLimit((limit) => limit + 50)}>Ver más órdenes</Button>}
         {searching && <div className="my-2 text-xs text-muted-foreground" role="status" aria-live="polite">
           {waitingForSearch ? "Buscando…" : searchResults.error ? "No se pudo buscar. Intentá nuevamente." : `${searchResults.data?.sessions.length ?? 0} cotizaciones encontradas`}
         </div>}

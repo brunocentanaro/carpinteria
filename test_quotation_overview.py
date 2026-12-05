@@ -1,13 +1,83 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from carpinteria.quotation_overview import request_label, needs_pricing, pricing_status
+from carpinteria.quotation_overview import request_label, needs_pricing, order_in_progress, pricing_status, waiting_for_customer
 from carpinteria import quotation_session as sessions
 from carpinteria.cli_api import handle_session_list
 
 
 class QuotationOverviewTests(unittest.TestCase):
+    def test_order_stays_in_progress_until_ready_delivered_and_paid(self):
+        order = {'id': 'open', 'deposit_amount': 50, 'order_number': '00124'}
+        ready = {**order, 'id': 'ready', 'ready_to_deliver': True}
+        delivered = {**ready, 'id': 'delivered', 'delivered': True}
+        closed = {**delivered, 'id': 'closed', 'final_payment_amount': 0}
+        self.assertFalse(order_in_progress({**order, 'order_number': ''}))
+        self.assertFalse(order_in_progress({**order, 'deposit_amount': None}))
+        coll = MagicMock()
+        coll.find.return_value.sort.return_value = [order, ready, delivered, closed]
+        with patch.object(sessions, '_coll', return_value=coll):
+            result = handle_session_list({'in_progress_only': True, 'limit': 2,
+                                          'brand_id': 'casa', 'user_id': 'felipe', 'area': 'personal'})
+            self.assertEqual(result['pending_count'], 3)
+            self.assertTrue(result['has_more'])
+            self.assertEqual([row['id'] for row in result['sessions']], ['open', 'ready'])
+            self.assertEqual(coll.find.call_args.args[0]['user_id'], 'felipe')
+            self.assertIn('closed', [row['id'] for row in sessions.list_sessions()])
+
+    def test_marking_sent_moves_quote_to_waiting_list(self):
+        doc = {'id': 'quote', 'brand_id': 'casa', 'approval_status': 'approved',
+               'client_details_confirmed': True, 'items': [{'code': 'P1'}],
+               'approved_quote_amounts': {'item:P1': 100}}
+        coll = MagicMock()
+        coll.find_one.side_effect = lambda *_args: doc.copy()
+        coll.find.return_value.sort.return_value = [doc]
+        coll.update_one.side_effect = lambda _query, change: doc.update(change['$set'])
+        with patch.object(sessions, '_coll', return_value=coll), patch.object(sessions, 'get_session'):
+            self.assertEqual(len(sessions.list_sessions(unsent_only=True)), 1)
+            self.assertEqual(sessions.list_sessions(waiting_only=True), [])
+            sessions.update_commercial_status('quote', {'client_sent': True})
+            self.assertEqual(sessions.list_sessions(unsent_only=True), [])
+            self.assertEqual([r['id'] for r in sessions.list_sessions(waiting_only=True)], ['quote'])
+            sent_at = doc['client_sent_at']
+            sessions.update_commercial_status('quote', {'client_sent': True})
+            self.assertEqual(doc['client_sent_at'], sent_at)
+
+    def test_casa_first_deposit_and_paper_order_are_saved_together(self):
+        coll = MagicMock()
+        coll.find_one.return_value = {
+            'brand_id': 'casa', 'client_sent': True, 'approval_status': 'approved',
+            'client_details_confirmed': True, 'items': [{'code': 'P1'}],
+            'approved_quote_amounts': {'item:P1': 100},
+            'approved_quote_tax_modes': {'item:P1': 'included'},
+        }
+        fields = {'deposit_amount': 50, 'payment_status': 'deposit',
+                  'client_accepted': 'yes', 'confirmed_quote_keys': ['item:P1']}
+        with patch.object(sessions, '_coll', return_value=coll), patch.object(sessions, 'get_session'):
+            with self.assertRaisesRegex(ValueError, 'orden en papel'):
+                sessions.update_commercial_status('test', fields)
+            coll.update_one.assert_not_called()
+            sessions.update_commercial_status('test', {**fields, 'order_number': ' 00248 '})
+        saved = coll.update_one.call_args.args[1]['$set']
+        self.assertEqual(saved['deposit_amount'], 50)
+        self.assertEqual(saved['order_number'], '00248')
+        self.assertIsNotNone(saved['order_created_at'])
+
+    def test_waiting_only_covers_first_30_days_without_changing_history(self):
+        sent = datetime.now(timezone.utc) - timedelta(days=1)
+        recent = {'id': 'recent', 'client_sent': True, 'client_sent_at': sent}
+        expired = {**recent, 'id': 'expired', 'client_sent_at': sent - timedelta(days=30)}
+        legacy = {'id': 'legacy', 'client_sent': True}
+        self.assertTrue(waiting_for_customer(recent, sent + timedelta(days=30, seconds=-1)))
+        self.assertFalse(waiting_for_customer(recent, sent + timedelta(days=30)))
+        self.assertFalse(waiting_for_customer({**recent, 'deposit_amount': 50}, sent))
+        coll = MagicMock()
+        coll.find.return_value.sort.return_value = [recent, expired, legacy]
+        with patch.object(sessions, '_coll', return_value=coll):
+            self.assertEqual([row['id'] for row in sessions.list_sessions(waiting_only=True)], ['recent'])
+            self.assertEqual([row['id'] for row in sessions.list_sessions()], ['recent', 'expired', 'legacy'])
+
     def test_september_cutoff_includes_future_months_and_preserves_history(self):
         for date, expected in [('2026-09-01T02:59:59Z', False), ('2026-09-01T03:00:00Z', True), ('2027-01-01T12:00:00Z', True)]:
             doc = {'order_summary': 'Puerta', 'created_at': date}
@@ -92,6 +162,36 @@ class QuotationOverviewTests(unittest.TestCase):
         row = sessions._session_row({'id': 'old', 'items': [{'code': 'p', 'name': 'Puerta', 'material': 'Pino'}]})
         self.assertEqual(row['request_label'], 'puerta pino')
         self.assertTrue(row['needs_pricing'])
+
+    def test_complete_price_moves_to_unsent_before_order_approval(self):
+        doc = {'id': 'quote', 'items': [{'code': 'P1'}, {'code': 'P2'}],
+               'approval_status': 'pending', 'approved_quote_amounts': {'item:P1': 100}}
+        params = {'user_id': 'felipe', 'brand_id': 'casa', 'area': 'personal'}
+        coll = MagicMock()
+        coll.find.return_value.sort.return_value = [doc]
+        with patch.object(sessions, '_coll', return_value=coll):
+            self.assertEqual(handle_session_list({**params, 'pending_only': True})['pending_count'], 1)
+            self.assertEqual(handle_session_list({**params, 'unsent_only': True})['pending_count'], 0)
+            doc['approved_quote_amounts']['item:P2'] = 200
+            self.assertEqual(handle_session_list({**params, 'pending_only': True})['pending_count'], 0)
+            result = handle_session_list({**params, 'unsent_only': True})
+            self.assertEqual(result['pending_count'], 1)
+            self.assertEqual(result['sessions'][0]['id'], 'quote')
+            self.assertEqual(coll.find.call_args.args[0]['user_id'], 'felipe')
+            doc['client_sent'] = True
+            self.assertEqual(handle_session_list({**params, 'unsent_only': True})['pending_count'], 0)
+
+    def test_unsent_excludes_old_tenders_and_already_resolved_quotes(self):
+        docs = [
+            {'id': 'old', 'year': 2026, 'month': 8, 'final_quote_amount': 500},
+            {'id': 'tender', 'source_type': 'compras_estatales', 'final_quote_amount': 500},
+            {'id': 'accepted', 'client_accepted': 'yes', 'final_quote_amount': 500},
+            {'id': 'rejected', 'client_accepted': 'no', 'final_quote_amount': 500},
+        ]
+        coll = MagicMock()
+        coll.find.return_value.sort.return_value = docs
+        with patch.object(sessions, '_coll', return_value=coll):
+            self.assertEqual(sessions.list_sessions(unsent_only=True), [])
 
 
 if __name__ == '__main__':

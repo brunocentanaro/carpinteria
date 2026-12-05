@@ -56,6 +56,7 @@ function clipboardImageFiles(clipboardData: DataTransfer): File[] {
 }
 
 interface ChatColumnProps {
+  onOrderStarted?: () => void;
   session: Session | null;
   /** Called once we've created a session lazily (first message or upload). */
   onSessionCreated: (id: string) => void;
@@ -63,7 +64,7 @@ interface ChatColumnProps {
   isOwner?: boolean;
 }
 
-export function ChatColumn({ session, onSessionCreated, isOwner = false }: ChatColumnProps) {
+export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrderStarted }: ChatColumnProps) {
   const queryClient = useQueryClient();
   const { brandId } = useBrandEnvironment();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -379,7 +380,7 @@ export function ChatColumn({ session, onSessionCreated, isOwner = false }: ChatC
       onDrop={handleDrop}
       onPaste={handlePaste}
     >
-      {session && isOrderPaperComplete(session) ? <ConfirmedClientHeader session={session} /> : null}
+      {session && isOrderPaperComplete(session) ? <ConfirmedClientHeader session={session} onOrderStarted={onOrderStarted} /> : null}
       <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3 bg-background">
         {messages.length === 0 && (
           <div className="text-sm text-muted-foreground">
@@ -533,19 +534,25 @@ export function ChatColumn({ session, onSessionCreated, isOwner = false }: ChatC
   );
 }
 
-function ConfirmedClientHeader({ session }: { session: Session }) {
+function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; onOrderStarted?: () => void }) {
   const queryClient = useQueryClient();
+  const { brandId } = useBrandEnvironment();
   const [paymentStatus, setPaymentStatus] = useState(session.payment_status);
   const [depositAmount, setDepositAmount] = useState(session.deposit_amount != null ? String(session.deposit_amount) : "");
+  const [orderNumber, setOrderNumber] = useState(session.order_number);
   useEffect(() => {
     setPaymentStatus(session.payment_status);
     setDepositAmount(session.deposit_amount != null ? String(session.deposit_amount) : "");
   }, [session.deposit_amount, session.id, session.payment_status]);
+  useEffect(() => setOrderNumber(session.order_number), [session.id, session.order_number]);
   const approvedKeys = [
     ...session.items.map((item) => `item:${item.code}`),
     ...(session.moldura_quotes ?? []).map((_quote, index) => `moldura:${index}`),
   ];
-  const confirmedKeys = session.confirmed_quote_keys.filter((key) => approvedKeys.includes(key));
+  const directDeposit = brandId === "casa" && session.client_sent && session.client_accepted === "pending";
+  const selectedKeys = session.confirmed_quote_keys.filter((key) => approvedKeys.includes(key));
+  const usesAllProducts = directDeposit && selectedKeys.length === 0;
+  const confirmedKeys = usesAllProducts ? approvedKeys : selectedKeys;
   const confirmedTotal = confirmedKeys.reduce(
     (sum, key) => {
       const amount = session.approved_quote_amounts[key] ?? 0;
@@ -558,17 +565,21 @@ function ConfirmedClientHeader({ session }: { session: Session }) {
   );
   const requiredDeposit = Math.round(confirmedTotal * 0.5 * 100) / 100;
   const parsedDeposit = Number(depositAmount.replace(",", "."));
-  const validDeposit = confirmedKeys.length > 0 && Number.isFinite(parsedDeposit) && Math.round(parsedDeposit * 100) / 100 >= requiredDeposit;
-  const depositAllowed = session.client_sent && session.client_accepted === "yes" && confirmedKeys.length > 0;
+  const depositAllowed = session.client_sent && (directDeposit || session.client_accepted === "yes") && confirmedKeys.length > 0;
+  const paperOrder = brandId === "casa" && !session.order_number;
+  const validDeposit = depositAllowed && Number.isFinite(parsedDeposit) && parsedDeposit > 0 && Math.round(parsedDeposit * 100) / 100 >= requiredDeposit && (!paperOrder || Boolean(orderNumber.trim()));
   const mutation = useMutation({
     mutationFn: (payload: Parameters<typeof patchSession>[1]) => patchSession(session.id, payload),
-    onSuccess: (updated) => {
+    onSuccess: (updated, payload) => {
       queryClient.setQueryData(qk.session(session.id), updated);
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (payload.order_number && updated.order_number && updated.deposit_amount) onOrderStarted?.();
     },
-    onError: () => {
-      setPaymentStatus(session.payment_status);
-      setDepositAmount(session.deposit_amount != null ? String(session.deposit_amount) : "");
+    onError: (_error, payload) => {
+      if (!("deposit_amount" in payload) || payload.payment_status !== "deposit") {
+        setPaymentStatus(session.payment_status);
+        setDepositAmount(session.deposit_amount != null ? String(session.deposit_amount) : "");
+      }
     },
   });
   const changePaymentStatus = (status: Session["payment_status"]) => {
@@ -582,7 +593,12 @@ function ConfirmedClientHeader({ session }: { session: Session }) {
   };
   const saveDeposit = () => {
     if (!validDeposit) return;
-    mutation.mutate({ payment_status: "deposit", deposit_amount: parsedDeposit });
+    mutation.mutate({
+      payment_status: "deposit",
+      deposit_amount: parsedDeposit,
+      ...(paperOrder ? { order_number: orderNumber.trim() } : {}),
+      ...(directDeposit ? { client_accepted: "yes", confirmed_quote_keys: confirmedKeys } : {}),
+    });
   };
   return (
     <header className="shrink-0 border-b-2 border-emerald-500 bg-emerald-50 px-4 py-3 text-sm shadow-sm">
@@ -628,10 +644,15 @@ function ConfirmedClientHeader({ session }: { session: Session }) {
               placeholder="Ingresar importe señado"
             />
           </label>
+          {paperOrder && <label className="min-w-[180px] flex-1 text-[10px] font-medium uppercase text-muted-foreground">
+            N.º de orden en papel
+            <Input className="mt-1 normal-case text-foreground" value={orderNumber} onChange={(event) => setOrderNumber(event.target.value)} />
+          </label>}
           <Button type="button" size="sm" disabled={!validDeposit || mutation.isPending} onClick={saveDeposit}>
-            {mutation.isPending ? "Guardando..." : "Guardar seña"}
+            {mutation.isPending ? "Guardando..." : paperOrder ? "Guardar seña y orden" : "Guardar seña"}
           </Button>
           <div className="w-full text-xs text-muted-foreground">
+            {usesAllProducts && <p>La seña se aplica a toda la cotización. Si el cliente eligió solo algunos productos, marcá esos productos antes de guardar.</p>}
             {confirmedKeys.length > 0
               ? `La seña mínima es el 50% de los productos confirmados (UYU ${confirmedTotal.toLocaleString("es-UY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}): UYU ${requiredDeposit.toLocaleString("es-UY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Puede ingresar un importe mayor.`
               : "Primero indique al menos un producto confirmado por el cliente."}

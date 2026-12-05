@@ -62,8 +62,8 @@ export async function searchSessions(brandId: string, search: string, limit: num
     z.object({ sessions: z.array(SessionRowSchema), has_more: z.boolean() }));
 }
 
-export async function listPendingSessions(brandId: string, limit = 50) {
-  const params = new URLSearchParams({ brandId, pending: "1", limit: String(limit) });
+export async function listPendingSessions(brandId: string, limit = 50, pending: "1" | "send" | "waiting" | "orders" = "1") {
+  const params = new URLSearchParams({ brandId, pending, limit: String(limit) });
   return api(`/api/sessions?${params}`, undefined,
     z.object({ sessions: z.array(SessionRowSchema), has_more: z.boolean(), pending_count: z.number() }));
 }

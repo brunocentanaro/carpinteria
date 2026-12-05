@@ -209,7 +209,7 @@ function compactAge(value: string | null | undefined) {
 // Root panel
 // ---------------------------------------------------------------------------
 
-export function QuotationPanel({ session, isAdmin = false }: { session: Session | null; isAdmin?: boolean }) {
+export function QuotationPanel({ session, isAdmin = false, onSent }: { session: Session | null; isAdmin?: boolean; onSent?: () => void }) {
   if (!session) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
@@ -246,7 +246,7 @@ export function QuotationPanel({ session, isAdmin = false }: { session: Session 
       <PendingPanel session={session} />
       <ItemsList session={session} defaultOpen={!!session.order_number} isAdmin={isAdmin} />
       <MolduraQuotesPanel session={session} isAdmin={isAdmin} />
-      <Footer grand={grand} session={session} isAdmin={isAdmin} />
+      <Footer grand={grand} session={session} isAdmin={isAdmin} onSent={onSent} />
     </div>
   );
 }
@@ -954,12 +954,12 @@ function OrderProgress({ session, grand }: { session: Session; grand: number }) 
       label: "Enviada",
       done: session.client_sent,
     },
-    {
+    ...(session.brand_id !== "casa" || session.client_accepted === "no" ? [{
       key: "accepted",
       label: "Aceptada",
       done: session.client_accepted === "yes",
       rejected: session.client_accepted === "no",
-    },
+    }] : []),
     {
       key: "deposit",
       label: "Seña",
@@ -1452,7 +1452,7 @@ function ItemsList({
 // Footer
 // ---------------------------------------------------------------------------
 
-function Footer({ grand, session, isAdmin }: { grand: number; session: Session; isAdmin: boolean }) {
+function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: Session; isAdmin: boolean; onSent?: () => void }) {
   const queryClient = useQueryClient();
   const hasItems = session.items.length > 0;
   const hasMolduras = (session.moldura_quotes?.length ?? 0) > 0;
@@ -1488,6 +1488,7 @@ function Footer({ grand, session, isAdmin }: { grand: number; session: Session; 
     onSuccess: (newSession) => {
       queryClient.setQueryData(qk.session(session.id), newSession);
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (newSession.client_sent) onSent?.();
     },
   });
 

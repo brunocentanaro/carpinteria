@@ -54,6 +54,37 @@ def needs_pricing(doc: dict) -> bool:
     return not _before_pricing_cutoff(doc) and _needs_pricing(doc)
 
 
+def needs_sending(doc: dict) -> bool:
+    return not _before_pricing_cutoff(doc) and pricing_status(doc) == 'priced'
+
+
+def waiting_for_customer(doc: dict, now: datetime) -> bool:
+    if (not doc.get('client_sent') or (doc.get('deposit_amount') or 0) > 0
+            or doc.get('client_accepted') == 'no' or doc.get('order_number')
+            or doc.get('ready_to_deliver') or doc.get('delivered')):
+        return False
+    if doc.get('source_type') in {'compras_estatales', 'manual_pliego'}:
+        return False
+    sent_at = doc.get('client_sent_at')
+    if isinstance(sent_at, str):
+        try:
+            sent_at = datetime.fromisoformat(sent_at.replace('Z', '+00:00'))
+        except ValueError:
+            return False
+    if not isinstance(sent_at, datetime):
+        return False
+    if sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=timezone.utc)
+    return sent_at <= now < sent_at + timedelta(days=30)
+
+
+def order_in_progress(doc: dict) -> bool:
+    has_order = bool(str(doc.get('order_number') or '').strip())
+    has_deposit = (doc.get('deposit_amount') or 0) > 0
+    closed = doc.get('ready_to_deliver') and doc.get('delivered') and doc.get('final_payment_amount') is not None
+    return has_order and has_deposit and not closed
+
+
 def _needs_pricing(doc: dict) -> bool:
     if doc.get('source_type') in {'compras_estatales', 'manual_pliego'}:
         return False

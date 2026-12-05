@@ -18,9 +18,16 @@ export async function GET(req: NextRequest) {
     const month = searchParams.get("month");
     const selectedBrand = searchParams.get("brandId");
     const brandId = session.allAccess && selectedBrand ? selectedBrand : session.brandId;
+    const pending = searchParams.get("pending");
+    if ((pending === "send" || pending === "waiting" || pending === "orders") && (brandId !== "casa" || session.area !== "personal" || archive)) {
+      return NextResponse.json({ error: "Vista no disponible" }, { status: 403 });
+    }
     const result = await callPython({
       action: archive ? "session_archive" : "session_list",
-      pending_only: searchParams.get("pending") === "1",
+      pending_only: pending === "1",
+      unsent_only: pending === "send",
+      waiting_only: pending === "waiting",
+      in_progress_only: pending === "orders",
       year: year ? Number(year) : undefined,
       month: month ? Number(month) : undefined,
       current_month: !archive && !year && !month && !search,

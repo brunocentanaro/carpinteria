@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field, field_validator
 
 from carpinteria.db import collection
-from carpinteria.quotation_overview import request_label, needs_pricing, pricing_status
+from carpinteria.quotation_overview import request_label, needs_pricing, needs_sending, order_in_progress, pricing_status, waiting_for_customer
 
 COLLECTION = "quotation_sessions"
 try:
@@ -191,6 +191,7 @@ class QuotationSession(BaseModel):
     confirmed_quote_keys: list[str] = Field(default_factory=list)
     approval_status: str = "pending"  # pending | approved
     client_sent: bool = False
+    client_sent_at: datetime | None = None
     client_accepted: str = "pending"  # pending | yes | no
     deposit_amount: float | None = None
     order_number: str = ""
@@ -504,6 +505,9 @@ def list_sessions(
     search: str = "",
     origin_brand: str | None = None,
     pending_only: bool = False,
+    unsent_only: bool = False,
+    waiting_only: bool = False,
+    in_progress_only: bool = False,
 ) -> list[dict]:
     q: dict = {}
     if brand_id is not None:
@@ -524,8 +528,15 @@ def list_sessions(
                          if origin_brand == "casa" else {"brand_id": "pirone"})
         q = {"$and": [q, origin_filter]}
     rows = []
+    now = datetime.now(timezone.utc)
     for doc in _coll().find(q, {"_id": 0, "messages": 0}).sort("created_at", -1):
         if pending_only and not needs_pricing(doc):
+            continue
+        if unsent_only and not needs_sending(doc):
+            continue
+        if waiting_only and not waiting_for_customer(doc, now):
+            continue
+        if in_progress_only and not order_in_progress(doc):
             continue
         if search and not _session_matches_search(doc, search):
             continue
@@ -766,6 +777,8 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
     if candidate_accepted == "yes" and not confirmed_keys:
         raise ValueError("Indique primero que productos acepto el cliente")
     if candidate_deposit not in {None, ""} and float(candidate_deposit) > 0:
+        if "deposit_amount" in fields and not current.get("deposit_amount") and (current.get("brand_id") or "casa") == "casa" and not candidate_order:
+            raise ValueError("Ingrese el número de la orden en papel junto con la seña")
         if candidate_accepted != "yes":
             raise ValueError("El cliente debe aceptar al menos un producto antes de registrar la seña")
         required_deposit = round(confirmed_total * 0.50, 2)
@@ -892,7 +905,11 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
             if value not in {"pending", "yes", "no"}:
                 raise ValueError("invalid client accepted status")
             update[key] = value
-        elif key in {"client_sent", "ready_to_deliver", "delivered"}:
+        elif key == "client_sent":
+            update[key] = bool(value)
+            if value and not current.get("client_sent"):
+                update["client_sent_at"] = datetime.now(timezone.utc)
+        elif key in {"ready_to_deliver", "delivered"}:
             update[key] = bool(value)
         elif key == "order_number":
             order_number = str(value or "").strip()

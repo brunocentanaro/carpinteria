@@ -16,6 +16,7 @@ export function Chat() {
   // setActiveId call updates the URL.
   const { brandId } = useBrandEnvironment();
   const [originParam, setOrigin] = useQueryState("origin");
+  const [pendingView, setPendingView] = useQueryState("pending");
   const [sessionIdParam, setActiveId] = useQueryState("sessionId");
 
   // Back-compat: honor an older ?session=… alias by deriving it (no effect —
@@ -60,9 +61,14 @@ export function Chat() {
           session={sessionQuery.data ?? null}
           onSessionCreated={onCreated}
           isOwner={isOwner}
+          onOrderStarted={() => {
+            if (brandId === "casa" && meQuery.data?.area === "personal" && pendingView === "waiting") setPendingView("orders");
+          }}
         />
         <aside className="hidden min-w-[480px] flex-1 overflow-y-auto border-l bg-muted/30 xl:block">
-          <QuotationPanel session={sessionQuery.data ?? null} isAdmin={isAdmin} />
+          <QuotationPanel session={sessionQuery.data ?? null} isAdmin={isAdmin} onSent={() => {
+            if (brandId === "casa" && meQuery.data?.area === "personal" && pendingView === "send") setPendingView("waiting");
+          }} />
         </aside>
         </div>
       </section>
