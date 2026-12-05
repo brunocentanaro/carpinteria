@@ -55,7 +55,7 @@ def needs_pricing(doc: dict) -> bool:
 
 
 def needs_sending(doc: dict) -> bool:
-    return not _before_pricing_cutoff(doc) and pricing_status(doc) == 'priced'
+    return not doc.get('send_queue_archived_at') and not _before_pricing_cutoff(doc) and pricing_status(doc) == 'priced'
 
 
 def waiting_for_customer(doc: dict, now: datetime) -> bool:
@@ -82,7 +82,7 @@ def order_in_progress(doc: dict) -> bool:
     has_order = bool(str(doc.get('order_number') or '').strip())
     has_deposit = (doc.get('deposit_amount') or 0) > 0
     closed = doc.get('ready_to_deliver') and doc.get('delivered') and doc.get('final_payment_amount') is not None
-    return has_order and has_deposit and not closed
+    return has_order and has_deposit and not closed and not doc.get('order_queue_archived_at')
 
 
 def _needs_pricing(doc: dict) -> bool:
