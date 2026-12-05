@@ -822,6 +822,19 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
     ), 2)
     candidate_approval = fields.get("approval_status", current.get("approval_status") or "pending")
     candidate_sent = bool(fields.get("client_sent", current.get("client_sent") or False))
+    # Casa staff can confirm delivery of a quote that administration has already
+    # priced in full. This does not grant permission to set prices or approve a
+    # quote independently of the send action.
+    approve_on_send = (
+        bool(current) and fields.get("client_sent") is True and not current.get("client_sent")
+        and (current.get("brand_id") or "casa") == "casa"
+        and current.get("source_type") not in {"compras_estatales", "manual_pliego"}
+        and "approval_status" not in fields and candidate_approval == "pending"
+    )
+    if approve_on_send:
+        if not all(str(current.get(key) or "").strip() for key in ("client_name", "client_phone", "order_summary")):
+            raise ValueError("Complete los datos de la solicitud antes de marcar la cotización como enviada")
+        candidate_approval = "approved"
     candidate_accepted = fields.get("client_accepted", current.get("client_accepted") or "pending")
     candidate_deposit = fields.get("deposit_amount", current.get("deposit_amount"))
     candidate_order = str(fields.get("order_number", current.get("order_number") or "") or "").strip()
@@ -831,7 +844,8 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
     if "confirmed_quote_keys" in fields and confirmed_keys and not candidate_sent:
         raise ValueError("La cotizacion debe enviarse antes de registrar los productos aceptados")
     if candidate_approval == "approved":
-        if not product_keys or any(float(approved_amounts.get(key) or 0) <= 0 for key in product_keys):
+        prices = [float(approved_amounts.get(key) or 0) for key in product_keys]
+        if not prices or any(not math.isfinite(price) or price <= 0 for price in prices):
             raise ValueError("Debe avalar el precio definitivo de todos los productos antes de aprobar")
         if not current.get("client_details_confirmed"):
             raise ValueError("El empleado debe completar y confirmar primero los datos de la solicitud")
@@ -1008,10 +1022,17 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
                 if amount < 0:
                     raise ValueError("amount must be non-negative")
                 update[key] = amount
+    if approve_on_send:
+        update["approval_status"] = "approved"
     if not update:
         return get_session(session_id)
     update["updated_at"] = datetime.now(timezone.utc)
-    _coll().update_one({"id": session_id}, {"$set": update})
+    write_filter = {"id": session_id}
+    if approve_on_send:
+        write_filter["updated_at"] = current.get("updated_at")
+    result = _coll().update_one(write_filter, {"$set": update})
+    if approve_on_send and not result.matched_count:
+        raise ValueError("La cotización cambió. Recargá antes de marcarla como enviada")
     return get_session(session_id)
 
 

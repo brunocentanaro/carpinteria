@@ -213,7 +213,10 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
       queryClient.invalidateQueries({ queryKey: qk.sessionArchive(2026, brandId) });
       queryClient.setQueryData(qk.session(s.id), s);
       if (unsentOnly && fields.client_sent === true && s.client_sent) setPendingParam("waiting");
-      if (waitingOnly && fields.order_number && s.order_number && s.deposit_amount) setPendingParam("orders");
+      if (waitingOnly && s.order_number && s.deposit_amount && ("order_number" in fields || "deposit_amount" in fields)) {
+        onSelect(s.id);
+        setPendingParam("orders");
+      }
     },
   });
 

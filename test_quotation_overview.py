@@ -70,6 +70,42 @@ class QuotationOverviewTests(unittest.TestCase):
         self.assertEqual(saved['order_number'], '00248')
         self.assertIsNotNone(saved['order_created_at'])
 
+    def test_casa_records_send_and_moves_to_order_only_after_saving_deposit_and_number(self):
+        doc = {
+            'id': 'flow', 'brand_id': 'casa', 'created_at': CASA_QUEUE_RESET_AT,
+            'approval_status': 'pending', 'client_details_confirmed': True,
+            'client_name': 'Cliente', 'client_phone': '099000000', 'order_summary': 'Puerta',
+            'items': [{'code': 'P1'}],
+        }
+        coll = MagicMock()
+        coll.find_one.side_effect = lambda *_args: doc.copy()
+        coll.find.return_value.sort.return_value = [doc]
+
+        def update(_filter, change):
+            doc.update(change['$set'])
+            return MagicMock(matched_count=1)
+
+        coll.update_one.side_effect = update
+        with patch.object(sessions, '_coll', return_value=coll), patch.object(sessions, 'get_session'):
+            with self.assertRaisesRegex(ValueError, 'aval'):
+                sessions.update_commercial_status('flow', {'client_sent': True})
+            coll.update_one.assert_not_called()
+            doc['approved_quote_amounts'] = {'item:P1': 100}
+            doc['approved_quote_tax_modes'] = {'item:P1': 'included'}
+            self.assertEqual(len(sessions.list_sessions(unsent_only=True)), 1)
+            sessions.update_commercial_status('flow', {'client_sent': True, 'client_sent_by': 'personal'})
+            self.assertEqual(doc['approval_status'], 'approved')
+            self.assertEqual(doc['client_sent_by'], 'personal')
+            self.assertEqual(sessions.list_sessions(unsent_only=True), [])
+            self.assertEqual(len(sessions.list_sessions(waiting_only=True)), 1)
+            payment = {'client_accepted': 'yes', 'confirmed_quote_keys': ['item:P1'], 'payment_status': 'deposit', 'deposit_amount': 50}
+            with self.assertRaisesRegex(ValueError, 'orden en papel'):
+                sessions.update_commercial_status('flow', payment)
+            self.assertEqual(len(sessions.list_sessions(waiting_only=True)), 1)
+            sessions.update_commercial_status('flow', {**payment, 'order_number': '0078'})
+            self.assertEqual(sessions.list_sessions(waiting_only=True), [])
+            self.assertEqual([row['id'] for row in sessions.list_sessions(in_progress_only=True)], ['flow'])
+
     def test_waiting_only_covers_first_30_days_without_changing_history(self):
         sent = datetime.now(timezone.utc) - timedelta(days=1)
         recent = {'id': 'recent', 'client_sent': True, 'client_sent_at': sent}

@@ -57,6 +57,7 @@ function clipboardImageFiles(clipboardData: DataTransfer): File[] {
 
 interface ChatColumnProps {
   onOrderStarted?: () => void;
+  compact?: boolean;
   session: Session | null;
   /** Called once we've created a session lazily (first message or upload). */
   onSessionCreated: (id: string) => void;
@@ -64,7 +65,7 @@ interface ChatColumnProps {
   isOwner?: boolean;
 }
 
-export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrderStarted }: ChatColumnProps) {
+export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrderStarted, compact = false }: ChatColumnProps) {
   const queryClient = useQueryClient();
   const { brandId } = useBrandEnvironment();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -380,7 +381,7 @@ export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrder
       onDrop={handleDrop}
       onPaste={handlePaste}
     >
-      {session && isOrderPaperComplete(session) ? <ConfirmedClientHeader session={session} onOrderStarted={onOrderStarted} /> : null}
+      {!compact && session && isOrderPaperComplete(session) ? <ConfirmedClientHeader session={session} onOrderStarted={onOrderStarted} /> : null}
       <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3 bg-background">
         {messages.length === 0 && (
           <div className="text-sm text-muted-foreground">
@@ -508,7 +509,7 @@ export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrder
               }
             }}
             placeholder="Escribí algo… (Enter para enviar, Shift+Enter nueva línea)"
-            className="min-h-10 min-w-[220px] flex-[1_1_260px] resize-none"
+            className={compact ? "min-h-10 min-w-[min(100%,8rem)] flex-[1_1_8rem] resize-none" : "min-h-10 min-w-[220px] flex-[1_1_260px] resize-none"}
             rows={2}
             disabled={sending}
           />
@@ -534,7 +535,9 @@ export function ChatColumn({ session, onSessionCreated, isOwner = false, onOrder
   );
 }
 
-function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; onOrderStarted?: () => void }) {
+export function ConfirmedClientHeader({ session, onOrderStarted, depositMode = false }: {
+  session: Session; onOrderStarted?: () => void; depositMode?: boolean;
+}) {
   const queryClient = useQueryClient();
   const { brandId } = useBrandEnvironment();
   const [paymentStatus, setPaymentStatus] = useState(session.payment_status);
@@ -573,7 +576,7 @@ function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; 
     onSuccess: (updated, payload) => {
       queryClient.setQueryData(qk.session(session.id), updated);
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
-      if (payload.order_number && updated.order_number && updated.deposit_amount) onOrderStarted?.();
+      if (updated.order_number && updated.deposit_amount && ("order_number" in payload || "deposit_amount" in payload)) onOrderStarted?.();
     },
     onError: (_error, payload) => {
       if (!("deposit_amount" in payload) || payload.payment_status !== "deposit") {
@@ -611,11 +614,11 @@ function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; 
           <div className="text-[10px] uppercase text-muted-foreground">Telefono</div>
           <div>{session.client_phone}</div>
         </div>
-        <div className="min-w-[220px] flex-1">
+        <div className="min-w-[min(100%,220px)] flex-1">
           <div className="text-[10px] uppercase text-muted-foreground">Pedido</div>
           <div className="truncate" title={session.order_summary}>{session.order_summary}</div>
         </div>
-        <label className="text-[10px] font-medium uppercase text-muted-foreground">
+        {!depositMode && <label className="text-[10px] font-medium uppercase text-muted-foreground">
           Estado de pago
           <select
             className="ml-2 h-8 rounded border bg-background px-2 text-sm normal-case text-foreground"
@@ -628,11 +631,11 @@ function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; 
             <option value="deposit" disabled={!depositAllowed}>Seña</option>
             <option value="paid" disabled={!session.delivered}>Pago</option>
           </select>
-        </label>
+        </label>}
       </div>
-      {paymentStatus === "deposit" ? (
+      {depositMode || paymentStatus === "deposit" ? (
         <div className="mt-3 flex flex-wrap items-end gap-3 rounded-md border border-emerald-300 bg-white/70 p-3">
-          <label className="min-w-[220px] flex-1 text-[10px] font-medium uppercase text-muted-foreground">
+          <label className="min-w-[min(100%,220px)] flex-1 text-[10px] font-medium uppercase text-muted-foreground">
             Importe de la seña (UYU)
             <Input
               className="mt-1 normal-case text-foreground"
@@ -644,12 +647,12 @@ function ConfirmedClientHeader({ session, onOrderStarted }: { session: Session; 
               placeholder="Ingresar importe señado"
             />
           </label>
-          {paperOrder && <label className="min-w-[180px] flex-1 text-[10px] font-medium uppercase text-muted-foreground">
+          {paperOrder && <label className="min-w-[min(100%,180px)] flex-1 text-[10px] font-medium uppercase text-muted-foreground">
             N.º de orden en papel
             <Input className="mt-1 normal-case text-foreground" value={orderNumber} onChange={(event) => setOrderNumber(event.target.value)} />
           </label>}
           <Button type="button" size="sm" disabled={!validDeposit || mutation.isPending} onClick={saveDeposit}>
-            {mutation.isPending ? "Guardando..." : paperOrder ? "Guardar seña y orden" : "Guardar seña"}
+            {mutation.isPending ? "Guardando..." : depositMode ? "Guardar y pasar a Orden en curso" : paperOrder ? "Guardar seña y orden" : "Guardar seña"}
           </Button>
           <div className="w-full text-xs text-muted-foreground">
             {usesAllProducts && <p>La seña se aplica a toda la cotización. Si el cliente eligió solo algunos productos, marcá esos productos antes de guardar.</p>}

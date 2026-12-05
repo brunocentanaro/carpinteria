@@ -457,6 +457,7 @@ const AuthMeSchema = z.object({
   session: z
     .object({
       user: z.string().optional(),
+      brandId: z.enum(["casa", "pirone"]).optional(),
       area: z.enum(["personal", "administracion"]).optional(),
       allAccess: z.boolean().optional(),
     })

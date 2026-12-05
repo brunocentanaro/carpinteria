@@ -216,8 +216,8 @@ function compactAge(value: string | null | undefined) {
 // Root panel
 // ---------------------------------------------------------------------------
 
-export function QuotationPanel({ session, isAdmin = false, canManageProducts = false, onSent }: {
-  session: Session | null; isAdmin?: boolean; canManageProducts?: boolean; onSent?: () => void;
+export function QuotationPanel({ session, isAdmin = false, canManageProducts = false, focusSend = false, onSent }: {
+  session: Session | null; isAdmin?: boolean; canManageProducts?: boolean; focusSend?: boolean; onSent?: () => void;
 }) {
   if (!session) {
     return (
@@ -245,6 +245,7 @@ export function QuotationPanel({ session, isAdmin = false, canManageProducts = f
         </span>
       </header>
 
+      {focusSend && <SendingPanel key={session.id} session={session} onSent={onSent} />}
       <OrderProgress session={session} grand={grand} />
       <OrderPaperPanel
         key={`${session.id}:${session.client_details_confirmed}:${session.client_name}:${session.client_phone}:${session.order_summary}`}
@@ -256,8 +257,88 @@ export function QuotationPanel({ session, isAdmin = false, canManageProducts = f
       <PendingPanel session={session} />
       <ItemsList session={session} defaultOpen={!!session.order_number} isAdmin={isAdmin} canManageProducts={canManageProducts} />
       <MolduraQuotesPanel session={session} isAdmin={isAdmin} canManageProducts={canManageProducts} />
-      <Footer grand={grand} session={session} isAdmin={isAdmin} onSent={onSent} />
+      <Footer grand={grand} session={session} isAdmin={isAdmin} focusSend={focusSend} onSent={onSent} />
     </div>
+  );
+}
+
+function SendingPanel({ session, onSent }: { session: Session; onSent?: () => void }) {
+  const queryClient = useQueryClient();
+  const [copied, setCopied] = useState(false);
+  const items = [
+    ...session.items.map((item) => ({ key: itemApprovalKey(item), name: item.name || item.code })),
+    ...(session.moldura_quotes ?? []).map((quote, index) =>
+      ({ key: molduraApprovalKey(quote, index), name: quote.description || quote.family || "Moldura" })),
+  ];
+  const pricesReady = allProductsApproved(session);
+  const requestReady = isRequestComplete(session);
+  const send = useMutation({
+    mutationFn: () => patchSession(session.id, { client_sent: true }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(qk.session(session.id), updated);
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      if (updated.client_sent) onSent?.();
+    },
+  });
+  async function copyMessage() {
+    const message = buildClientMessage(session, 0);
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopied(true);
+    } catch {
+      window.prompt("Copiar mensaje para cliente", message);
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Precios para enviar al cliente</CardTitle>
+        {session.client_name && <div className="text-sm text-muted-foreground">{session.client_name}</div>}
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {items.length ? (
+          <ul className="divide-y rounded-md border px-3">
+            {items.map(({ key, name }) => {
+              const usd = session.approved_quote_usd[key];
+              const amount = usd?.amount ?? session.approved_quote_amounts[key];
+              const unit = session.approved_quote_price_modes[key] === "unit";
+              return (
+                <li key={key} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5">
+                  <span className="min-w-0 break-words font-medium">{name}</span>
+                  {amount > 0 ? (
+                    <span className="tabular-nums">
+                      <strong>{usd ? "USD" : "UYU"} {fmtUYU(amount)}</strong>
+                      <span className="ml-1.5 text-xs text-muted-foreground">
+                        {unit ? `unitario × ${fmtDim(session.approved_quote_quantities[key] ?? 1)} · ` : ""}{approvedTaxLabel(session, key)}
+                      </span>
+                    </span>
+                  ) : <span className="text-xs text-muted-foreground">Precio pendiente</span>}
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="text-sm text-muted-foreground">No hay artículos con precio avalado.</p>}
+        {pricesReady && (
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-sm text-muted-foreground">Total con IVA</span>
+            <strong className="text-lg tabular-nums">{approvedQuoteTotalLabel(session)}</strong>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" disabled={!pricesReady || !requestReady || send.isPending} onClick={() => send.mutate()}>
+            <Check className="size-4" /> {send.isPending ? "Guardando…" : "Marcar enviado al cliente"}
+          </Button>
+          <Button type="button" variant="outline" disabled={!pricesReady} onClick={copyMessage}>
+            <MessageSquareText className="size-4" /> {copied ? "Mensaje copiado" : "Copiar mensaje para el cliente"}
+          </Button>
+          <span className="basis-full text-xs text-muted-foreground">
+            {!pricesReady ? "Falta avalar el precio de todos los artículos." : !requestReady
+              ? "Completá y confirmá los datos de la solicitud." : "Usalo después de enviar el presupuesto. No envía ningún mensaje."}
+          </span>
+        </div>
+        {send.error && <p role="alert" className="text-xs text-destructive">{send.error.message}</p>}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -1523,7 +1604,9 @@ function ItemsList({
 // Footer
 // ---------------------------------------------------------------------------
 
-function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: Session; isAdmin: boolean; onSent?: () => void }) {
+function Footer({ grand, session, isAdmin, focusSend, onSent }: {
+  grand: number; session: Session; isAdmin: boolean; focusSend: boolean; onSent?: () => void;
+}) {
   const queryClient = useQueryClient();
   const hasItems = session.items.length > 0;
   const hasMolduras = (session.moldura_quotes?.length ?? 0) > 0;
@@ -1628,7 +1711,7 @@ function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: S
             <div className="text-xs text-amber-700 mt-1">Falta avalar el precio definitivo de uno o mas productos.</div>
           ) : null}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {isAdmin && session.approval_status !== "approved" ? (
             <Button
               onClick={() => approvalMutation.mutate()}
@@ -1638,7 +1721,7 @@ function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: S
               {approvalMutation.isPending ? "Aprobando…" : "Aprobar cotización"}
             </Button>
           ) : null}
-          {session.approval_status === "approved" && !session.client_sent ? (
+          {!focusSend && session.approval_status === "approved" && !session.client_sent ? (
             <Button onClick={() => sentMutation.mutate()} disabled={sentMutation.isPending}>
               <MessageSquareText className="h-4 w-4 mr-1" />
               {sentMutation.isPending ? "Guardando…" : "Marcar enviada al cliente"}

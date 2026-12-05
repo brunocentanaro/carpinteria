@@ -1,12 +1,13 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useQueryState } from "nuqs";
 
 import { useBrandEnvironment } from "@/components/BrandEnvironmentProvider";
 import { getAuthMe, getSession, qk } from "./api";
-import { ChatColumn } from "./components/ChatColumn";
+import { ChatColumn, ConfirmedClientHeader } from "./components/ChatColumn";
 import { QuotationPanel } from "./components/QuotationPanel";
 import { SessionsSidebar } from "./components/SessionsSidebar";
 
@@ -49,8 +50,20 @@ export function Chat() {
   const isAdmin = meQuery.data?.area === "administracion";
   const isOwner = meQuery.data?.area === "administracion" || !!meQuery.data?.allAccess;
   const quote = sessionQuery.data;
-  const canManageProducts = !!(quote && meQuery.data && (quote.brand_id === brandId || meQuery.data.allAccess) &&
+  const canManageProducts = !!(quote && meQuery.data && (quote.brand_id === meQuery.data.brandId || meQuery.data.allAccess) &&
     (isAdmin || quote.user_id === meQuery.data.user));
+  const isCasaWorkflow = brandId === "casa" && quote?.brand_id === "casa" && canManageProducts;
+  const focusSend = isCasaWorkflow && pendingView === "send" && !quote?.client_sent;
+  const focusWaiting = isCasaWorkflow && pendingView === "waiting" && !!quote?.client_sent &&
+    !quote.order_number && !quote.deposit_amount && quote.client_accepted !== "no";
+  const focusQuote = focusSend || focusWaiting;
+  const quotationPane = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (quotationPane.current) quotationPane.current.scrollTop = 0;
+  }, [activeId, focusSend, focusWaiting]);
+  const onOrderStarted = () => {
+    if (brandId === "casa" && pendingView === "waiting") setPendingView("orders");
+  };
 
   return (
     <div className="flex h-screen min-w-0 overflow-hidden">
@@ -59,20 +72,29 @@ export function Chat() {
         {brandId === "pirone" && <div className="border-b bg-muted/30 px-4 py-2 text-sm font-medium">
           {sessionQuery.data ? (sessionQuery.data.brand_id === "pirone" ? "Cotización propia de Juan Pirone" : "Cotización de La Casa del Carpintero") : "Las nuevas cotizaciones se crean a nombre de Juan Pirone"}
         </div>}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-        <ChatColumn
-          session={sessionQuery.data ?? null}
-          onSessionCreated={onCreated}
-          isOwner={isOwner}
-          onOrderStarted={() => {
-            if (brandId === "casa" && meQuery.data?.area && pendingView === "waiting") setPendingView("orders");
-          }}
-        />
-        <aside className="hidden min-w-[480px] flex-1 overflow-y-auto border-l bg-muted/30 xl:block">
-          <QuotationPanel session={quote ?? null} isAdmin={isAdmin} canManageProducts={canManageProducts} onSent={() => {
-            if (brandId === "casa" && meQuery.data?.area && pendingView === "send") setPendingView("waiting");
-          }} />
-        </aside>
+        <div className={focusQuote
+          ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,2fr)_minmax(0,1fr)] overflow-hidden lg:grid-cols-[minmax(14rem,1fr)_minmax(0,2fr)] lg:grid-rows-[minmax(0,1fr)]"
+          : "flex min-h-0 flex-1 overflow-hidden"}>
+          <div className={focusQuote
+            ? "order-2 flex min-h-0 min-w-0 flex-col overflow-hidden border-t lg:order-1 lg:border-t-0"
+            : "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"}>
+            {focusQuote && <h2 className="shrink-0 border-b px-4 py-2 text-xs font-semibold text-muted-foreground">Chat de la cotización</h2>}
+            <ChatColumn
+              session={quote ?? null}
+              onSessionCreated={onCreated}
+              isOwner={isOwner}
+              onOrderStarted={onOrderStarted}
+              compact={focusQuote}
+            />
+          </div>
+          <aside ref={quotationPane} aria-label="Cotización" className={focusQuote
+            ? "order-1 min-w-0 overflow-y-auto bg-muted/30 lg:order-2 lg:border-l"
+            : "hidden min-w-[480px] flex-1 overflow-y-auto border-l bg-muted/30 xl:block"}>
+            {focusWaiting && quote && <ConfirmedClientHeader key={quote.id} session={quote} onOrderStarted={onOrderStarted} depositMode />}
+            <QuotationPanel session={quote ?? null} isAdmin={isAdmin} canManageProducts={canManageProducts} focusSend={focusSend} onSent={() => {
+              if (isCasaWorkflow && pendingView === "send") setPendingView("waiting");
+            }} />
+          </aside>
         </div>
       </section>
     </div>
