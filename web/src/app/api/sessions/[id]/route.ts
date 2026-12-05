@@ -141,6 +141,7 @@ export async function PATCH(
       for (const key of commercialFields) {
         if (key in body) payload[key] = body[key];
       }
+      if (body.client_sent === true) payload.client_sent_by = auth.user;
       if ("final_quote_amount" in body) {
         payload.final_quote_updated_at = new Date().toISOString();
         payload.final_quote_updated_by = auth.user;

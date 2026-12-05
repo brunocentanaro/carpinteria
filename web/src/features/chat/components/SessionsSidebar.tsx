@@ -38,6 +38,20 @@ const MONTH_NAMES = [
   "Diciembre",
 ];
 
+const sentDateFormat = new Intl.DateTimeFormat("es-UY", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "America/Montevideo",
+});
+
+function sentSummary(s: SessionRow) {
+  const timestamp = s.client_sent_at ? Date.parse(s.client_sent_at) : NaN;
+  const actor = s.client_sent_by ? ` por ${s.client_sent_by}` : "";
+  return Number.isFinite(timestamp)
+    ? `Envío registrado${actor} · ${sentDateFormat.format(timestamp)}`
+    : "Envío registrado · fecha no disponible";
+}
+
 function monthLabel(year: number, month: number) {
   return `${MONTH_NAMES[month - 1] ?? `Mes ${month}`} ${year}`;
 }
@@ -134,16 +148,16 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
     },
   });
   const isAdmin = auth.data?.area === "administracion";
-  const showUnsent = brandId === "casa" && auth.data?.area === "personal";
-  const unsentOnly = showUnsent && pendingParam === "send";
-  const waitingOnly = showUnsent && pendingParam === "waiting";
-  const ordersOnly = showUnsent && pendingParam === "orders";
+  const showWorkflow = brandId === "casa" && (isAdmin || auth.data?.area === "personal");
+  const unsentOnly = showWorkflow && pendingParam === "send";
+  const waitingOnly = showWorkflow && pendingParam === "waiting";
+  const ordersOnly = showWorkflow && pendingParam === "orders";
   const pendingOnly = pricingOnly || unsentOnly || waitingOnly || ordersOnly;
   const [unsentLimit, setUnsentLimit] = useState(50);
   const unsent = useQuery({
     queryKey: [...qk.sessions(brandId), "unsent", auth.data?.user, unsentLimit],
     queryFn: () => listPendingSessions(brandId, unsentLimit, "send"),
-    enabled: showUnsent,
+    enabled: showWorkflow,
     refetchInterval: 30_000,
   });
   const unsentCount = unsent.data?.pending_count;
@@ -151,14 +165,14 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
   const waiting = useQuery({
     queryKey: [...qk.sessions(brandId), "waiting", auth.data?.user, waitingLimit],
     queryFn: () => listPendingSessions(brandId, waitingLimit, "waiting"),
-    enabled: showUnsent,
+    enabled: showWorkflow,
     refetchInterval: 30_000,
   });
   const [ordersLimit, setOrdersLimit] = useState(50);
   const orders = useQuery({
     queryKey: [...qk.sessions(brandId), "orders", auth.data?.user, ordersLimit],
     queryFn: () => listPendingSessions(brandId, ordersLimit, "orders"),
-    enabled: showUnsent,
+    enabled: showWorkflow,
     refetchInterval: 30_000,
   });
   const searching = !pendingOnly && Boolean(search.trim());
@@ -543,7 +557,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           {pendingCount !== undefined && pendingCount > 0 && <span className="flex min-h-6 min-w-6 items-center justify-center rounded-full bg-red-600 px-1.5 font-bold text-white">{pendingCount}</span>}
           {pendingCount === 0 && <span className="text-muted-foreground">0</span>}
         </button>
-        {showUnsent && <button
+        {showWorkflow && <button
           type="button"
           aria-pressed={unsentOnly}
           className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold focus-visible:outline-2 focus-visible:outline-primary ${unsentOnly ? "border-red-300 bg-red-50 text-red-800" : "hover:bg-muted"}`}
@@ -553,7 +567,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           {unsentCount !== undefined && unsentCount > 0 && <span className="flex min-h-6 min-w-6 items-center justify-center rounded-full bg-red-600 px-1.5 font-bold text-white">{unsentCount}</span>}
           {unsentCount === 0 && <span className="text-muted-foreground">0</span>}
         </button>}
-        {showUnsent && <button
+        {showWorkflow && <button
           type="button"
           aria-pressed={waitingOnly}
           className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold ${waitingOnly ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted"}`}
@@ -562,7 +576,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           <span>Esperando al cliente</span>
           {waiting.data && <span className="rounded-full bg-muted px-1.5 text-muted-foreground">{waiting.data.pending_count}</span>}
         </button>}
-        {showUnsent && <button
+        {showWorkflow && <button
           type="button"
           aria-pressed={ordersOnly}
           className={`col-span-2 flex min-h-10 items-center justify-between gap-2 rounded border px-2 py-1 text-left text-xs font-semibold ${ordersOnly ? "border-primary bg-primary/10 text-primary" : "hover:bg-muted"}`}
@@ -572,7 +586,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
           {orders.data && <span className="rounded-full bg-muted px-1.5 text-muted-foreground">{orders.data.pending_count}</span>}
         </button>}
         </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">{ordersOnly ? "Tus órdenes con seña. Al entregarlas y cobrar el saldo, quedan en el historial." : waitingOnly ? "Tus cotizaciones enviadas sin seña durante los primeros 30 días. Después siguen en el historial." : unsentOnly ? "Tus pedidos con precio completo que aún no se marcaron como enviados." : pricingOnly ? "Pedidos sin precio completo desde septiembre de 2026, sin licitaciones." : "Mes actual y archivo mensual. Cada pedido muestra su estado de precio."}</p>
+        <p className="mt-2 text-[11px] text-muted-foreground">{ordersOnly ? `${isAdmin ? "Órdenes del equipo" : "Tus órdenes"} con seña. Al entregarlas y cobrar el saldo, quedan en el historial.` : waitingOnly ? `${isAdmin ? "Cotizaciones del equipo" : "Tus cotizaciones"} enviadas sin seña durante los primeros 30 días. Después siguen en el historial.` : unsentOnly ? `${isAdmin ? "Pedidos del equipo" : "Tus pedidos"} con precio completo que aún no se marcaron como enviados.` : pricingOnly ? "Pedidos sin precio completo desde septiembre de 2026, sin licitaciones." : "Mes actual y archivo mensual. Cada pedido muestra su estado de precio."}</p>
         {pending.error && <button type="button" className="mt-1 text-xs text-destructive underline" onClick={() => pending.refetch()}>No se pudieron cargar los pendientes. Reintentar</button>}
         <div className="relative mt-3">
           <Search aria-hidden="true" className="absolute left-2 top-2.5 size-4 text-muted-foreground" />
@@ -603,14 +617,15 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
                   <PricingStatus session={s} />
                   {pendingOnly && brandId === "pirone" && <div className="text-[10px] text-muted-foreground">{s.brand_id === "pirone" ? "Juan Pirone" : "La Casa del Carpintero"}</div>}
                   <div className="text-[10px] text-muted-foreground truncate">
-                    {s.factory_order ? `Pedido: ${s.title || s.requested_by}` : isAdmin ? `Solicita: ${s.requested_by}` : s.total > 0 ? `Importe: ${formatMoney(s.total)}` : "Importe pendiente"}
+                    {isAdmin ? `Solicita: ${s.requested_by}` : s.factory_order ? `Pedido: ${s.title || s.requested_by}` : s.total > 0 ? `Importe: ${formatMoney(s.total)}` : "Importe pendiente"}
                   </div>
+                  {isAdmin && brandId === "casa" && s.client_sent && <div className="text-[10px] text-muted-foreground">{sentSummary(s)}</div>}
                   {orderAge(s) && (
                     <div className="text-[10px] text-muted-foreground truncate">
                       {orderAge(s)}
                     </div>
                   )}
-                  {!isAdmin && (
+                  {(!isAdmin || showWorkflow) && (
                     <div className="text-[10px] text-muted-foreground truncate">
                       {ordersOnly ? currentStep(s) : depositSummary(s) || currentStep(s)}
                     </div>
@@ -682,6 +697,7 @@ export function SessionsSidebar({ activeId, onSelect, origin, onOriginChange }: 
                       <div className="truncate">{sessionLabel(s)}</div>
                       <div className="text-xs font-medium">{s.request_label}</div>
                       <PricingStatus session={s} />
+                      {isAdmin && brandId === "casa" && s.client_sent && <span className="block text-[10px] text-muted-foreground">{sentSummary(s)}</span>}
                       <div className="text-[10px] text-muted-foreground">
                         {s.folder}
                       </div>

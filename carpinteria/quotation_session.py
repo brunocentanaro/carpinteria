@@ -192,6 +192,7 @@ class QuotationSession(BaseModel):
     approval_status: str = "pending"  # pending | approved
     client_sent: bool = False
     client_sent_at: datetime | None = None
+    client_sent_by: str = ""
     client_accepted: str = "pending"  # pending | yes | no
     deposit_amount: float | None = None
     order_number: str = ""
@@ -348,6 +349,8 @@ def _session_row(doc: dict) -> dict:
         "factory_order": bool(doc.get("order_number")),
         "approval_status": doc.get("approval_status") or "pending",
         "client_sent": bool(doc.get("client_sent") or False),
+        "client_sent_at": doc.get("client_sent_at"),
+        "client_sent_by": doc.get("client_sent_by") or "",
         "client_accepted": doc.get("client_accepted") or "pending",
         "deposit_amount": doc.get("deposit_amount"),
         "order_number": doc.get("order_number") or "",
@@ -909,6 +912,7 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
             update[key] = bool(value)
             if value and not current.get("client_sent"):
                 update["client_sent_at"] = datetime.now(timezone.utc)
+                update["client_sent_by"] = str(fields.get("client_sent_by") or "")
         elif key in {"ready_to_deliver", "delivered"}:
             update[key] = bool(value)
         elif key == "order_number":

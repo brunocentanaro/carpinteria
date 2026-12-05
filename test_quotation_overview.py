@@ -37,12 +37,17 @@ class QuotationOverviewTests(unittest.TestCase):
         with patch.object(sessions, '_coll', return_value=coll), patch.object(sessions, 'get_session'):
             self.assertEqual(len(sessions.list_sessions(unsent_only=True)), 1)
             self.assertEqual(sessions.list_sessions(waiting_only=True), [])
-            sessions.update_commercial_status('quote', {'client_sent': True})
+            sessions.update_commercial_status('quote', {'client_sent': True, 'client_sent_by': 'felipe'})
             self.assertEqual(sessions.list_sessions(unsent_only=True), [])
-            self.assertEqual([r['id'] for r in sessions.list_sessions(waiting_only=True)], ['quote'])
+            team_rows = sessions.list_sessions(user_id='admin', brand_id='casa', area='administracion', waiting_only=True)
+            self.assertNotIn('user_id', coll.find.call_args.args[0])
+            self.assertEqual([r['id'] for r in team_rows], ['quote'])
+            self.assertEqual(team_rows[0]['client_sent_by'], 'felipe')
             sent_at = doc['client_sent_at']
-            sessions.update_commercial_status('quote', {'client_sent': True})
+            self.assertEqual(team_rows[0]['client_sent_at'], sent_at)
+            sessions.update_commercial_status('quote', {'client_sent': True, 'client_sent_by': 'admin'})
             self.assertEqual(doc['client_sent_at'], sent_at)
+            self.assertEqual(doc['client_sent_by'], 'felipe')
 
     def test_casa_first_deposit_and_paper_order_are_saved_together(self):
         coll = MagicMock()

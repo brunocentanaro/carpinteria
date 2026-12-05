@@ -62,12 +62,12 @@ export function Chat() {
           onSessionCreated={onCreated}
           isOwner={isOwner}
           onOrderStarted={() => {
-            if (brandId === "casa" && meQuery.data?.area === "personal" && pendingView === "waiting") setPendingView("orders");
+            if (brandId === "casa" && meQuery.data?.area && pendingView === "waiting") setPendingView("orders");
           }}
         />
         <aside className="hidden min-w-[480px] flex-1 overflow-y-auto border-l bg-muted/30 xl:block">
           <QuotationPanel session={sessionQuery.data ?? null} isAdmin={isAdmin} onSent={() => {
-            if (brandId === "casa" && meQuery.data?.area === "personal" && pendingView === "send") setPendingView("waiting");
+            if (brandId === "casa" && meQuery.data?.area && pendingView === "send") setPendingView("waiting");
           }} />
         </aside>
         </div>

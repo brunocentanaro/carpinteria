@@ -2506,6 +2506,7 @@ def handle_session_commercial_status(data: dict) -> dict:
             "approved_quotes_updated_by",
             "confirmed_quote_keys",
             "client_sent",
+            "client_sent_by",
             "client_accepted",
             "deposit_amount",
             "order_number",

@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
     const selectedBrand = searchParams.get("brandId");
     const brandId = session.allAccess && selectedBrand ? selectedBrand : session.brandId;
     const pending = searchParams.get("pending");
-    if ((pending === "send" || pending === "waiting" || pending === "orders") && (brandId !== "casa" || session.area !== "personal" || archive)) {
+    if ((pending === "send" || pending === "waiting" || pending === "orders") && (brandId !== "casa" || archive)) {
       return NextResponse.json({ error: "Vista no disponible" }, { status: 403 });
     }
     const result = await callPython({
