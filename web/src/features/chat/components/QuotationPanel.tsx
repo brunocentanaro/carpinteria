@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 
-import { Check, FileSpreadsheet, FileText, MessageSquareText } from "lucide-react";
+import { Check, FileSpreadsheet, FileText, MessageSquareText, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,7 +29,9 @@ import {
   type Session,
 } from "../schemas";
 import { ItemCard } from "./ItemCard";
+import { QuoteWorkfiles } from "./QuoteWorkfiles";
 import {
+  deleteItem,
   listBoards,
   patchSession,
   qk,
@@ -112,8 +114,7 @@ function approvedTaxMode(session: Session, key: string): "plus" | "included" {
   return session.approved_quote_tax_modes[key] ?? (key.startsWith("moldura:") ? "included" : "plus");
 }
 
-function approvedGrossAmount(session: Session, key: string): number {
-  const amount = session.approved_quote_amounts[key] ?? 0;
+function approvedGrossAmount(session: Session, key: string, amount = session.approved_quote_amounts[key] ?? 0): number {
   const quantity = session.approved_quote_price_modes[key] === "unit" ? (session.approved_quote_quantities[key] ?? 1) : 1;
   const net = amount * quantity;
   return approvedTaxMode(session, key) === "plus" ? Math.round(net * 1.22 * 100) / 100 : net;
@@ -123,11 +124,13 @@ function approvedTaxLabel(session: Session, key: string): string {
   return approvedTaxMode(session, key) === "plus" ? "+ IVA" : "IVA incluido";
 }
 
-function approvedQuoteTotal(session: Session) {
-  return productApprovalKeys(session).reduce(
-    (sum, key) => sum + approvedGrossAmount(session, key),
-    0,
-  );
+function approvedQuoteTotalLabel(session: Session) {
+  const keys = productApprovalKeys(session);
+  const usdKeys = keys.filter((key) => session.approved_quote_usd[key]);
+  const uyKeys = keys.filter((key) => !session.approved_quote_usd[key]);
+  const usdTotal = usdKeys.reduce((sum, key) => sum + approvedGrossAmount(session, key, session.approved_quote_usd[key].amount), 0);
+  const uyuTotal = uyKeys.reduce((sum, key) => sum + approvedGrossAmount(session, key), 0);
+  return [usdKeys.length ? `USD ${fmtUYU(usdTotal)}` : "", uyKeys.length ? `UYU ${fmtUYU(uyuTotal)}` : ""].filter(Boolean).join(" + ");
 }
 
 function allProductsApproved(session: Session) {
@@ -136,6 +139,10 @@ function allProductsApproved(session: Session) {
 }
 
 function buildClientMessage(session: Session, grand: number): string {
+  const approvedPriceLabel = (key: string) => {
+    const usd = session.approved_quote_usd[key];
+    return usd ? `USD ${fmtUYU(usd.amount)}` : `UYU ${fmtUYU(session.approved_quote_amounts[key])}`;
+  };
   const itemLines = session.items.map((item) => {
     const approved = session.approved_quote_amounts[itemApprovalKey(item)];
     const key = itemApprovalKey(item);
@@ -143,7 +150,7 @@ function buildClientMessage(session: Session, grand: number): string {
     const priceDetail = session.approved_quote_price_modes[key] === "unit" ? ` unitarios × ${fmtDim(quantity)}` : " total";
     const note = session.approved_quote_notes[key]?.trim();
     const delivery = session.approved_quote_delivery_terms[key]?.trim();
-    return `${itemClientLabel(item)}${approved ? ` — UYU ${fmtUYU(approved)}${priceDetail} ${approvedTaxLabel(session, key)}` : ""}${note ? `\n  Aclaración: ${note}` : ""}${delivery ? `\n  Plazo de entrega: ${delivery}` : ""}`;
+    return `${itemClientLabel(item)}${approved ? ` — ${approvedPriceLabel(key)}${priceDetail} ${approvedTaxLabel(session, key)}` : ""}${note ? `\n  Aclaración: ${note}` : ""}${delivery ? `\n  Plazo de entrega: ${delivery}` : ""}`;
   });
   const molduraLines = (session.moldura_quotes ?? []).map((quote, index) => {
     const qty = quote.quantity > 1 ? `${fmtDim(quote.quantity)} ${quote.unit}` : quote.unit;
@@ -153,7 +160,7 @@ function buildClientMessage(session: Session, grand: number): string {
     const priceDetail = session.approved_quote_price_modes[key] === "unit" ? ` unitarios × ${fmtDim(quantity)}` : " total";
     const note = session.approved_quote_notes[key]?.trim();
     const delivery = session.approved_quote_delivery_terms[key]?.trim();
-    return `* ${qty} de ${quote.description || quote.family}, en ${quote.material || "material solicitado"}${approved ? ` — UYU ${fmtUYU(approved)}${priceDetail} ${approvedTaxLabel(session, key)}` : ""}${note ? `\n  Aclaración: ${note}` : ""}${delivery ? `\n  Plazo de entrega: ${delivery}` : ""}`;
+    return `* ${qty} de ${quote.description || quote.family}, en ${quote.material || "material solicitado"}${approved ? ` — ${approvedPriceLabel(key)}${priceDetail} ${approvedTaxLabel(session, key)}` : ""}${note ? `\n  Aclaración: ${note}` : ""}${delivery ? `\n  Plazo de entrega: ${delivery}` : ""}`;
   });
   const firstItem = session.items[0];
   const materialHint = firstItem ? itemMaterialLabel(firstItem) : "";
@@ -184,7 +191,7 @@ function buildClientMessage(session: Session, grand: number): string {
     product,
     technicalLine,
     extras.length ? `Tambien queda contemplado: ${extras.join(", ")}.` : "",
-    `El valor final es de UYU ${fmtUYU(allProductsApproved(session) ? approvedQuoteTotal(session) : grand)}+IVA.`,
+    allProductsApproved(session) ? `El valor final es de ${approvedQuoteTotalLabel(session)} (IVA incluido).` : `El valor estimado es de UYU ${fmtUYU(grand)} + IVA.`,
     "Mencionanos cualquier ajuste y lo revisamos.",
   ].filter(Boolean).join("\n\n");
 }
@@ -209,7 +216,9 @@ function compactAge(value: string | null | undefined) {
 // Root panel
 // ---------------------------------------------------------------------------
 
-export function QuotationPanel({ session, isAdmin = false, onSent }: { session: Session | null; isAdmin?: boolean; onSent?: () => void }) {
+export function QuotationPanel({ session, isAdmin = false, canManageProducts = false, onSent }: {
+  session: Session | null; isAdmin?: boolean; canManageProducts?: boolean; onSent?: () => void;
+}) {
   if (!session) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
@@ -241,17 +250,18 @@ export function QuotationPanel({ session, isAdmin = false, onSent }: { session: 
         key={`${session.id}:${session.client_details_confirmed}:${session.client_name}:${session.client_phone}:${session.order_summary}`}
         session={session}
       />
+      {canManageProducts ? <QuoteWorkfiles key={session.id} sessionId={session.id} /> : null}
       {session.order_number && <FactoryOrderHeader session={session} grand={grand} />}
       <GlobalsPanel session={session} />
       <PendingPanel session={session} />
-      <ItemsList session={session} defaultOpen={!!session.order_number} isAdmin={isAdmin} />
-      <MolduraQuotesPanel session={session} isAdmin={isAdmin} />
+      <ItemsList session={session} defaultOpen={!!session.order_number} isAdmin={isAdmin} canManageProducts={canManageProducts} />
+      <MolduraQuotesPanel session={session} isAdmin={isAdmin} canManageProducts={canManageProducts} />
       <Footer grand={grand} session={session} isAdmin={isAdmin} onSent={onSent} />
     </div>
   );
 }
 
-function MolduraQuotesPanel({ session, isAdmin }: { session: Session; isAdmin: boolean }) {
+function MolduraQuotesPanel({ session, isAdmin, canManageProducts }: { session: Session; isAdmin: boolean; canManageProducts: boolean }) {
   const quotes = session.moldura_quotes ?? [];
   if (quotes.length === 0) return null;
 
@@ -268,14 +278,16 @@ function MolduraQuotesPanel({ session, isAdmin }: { session: Session; isAdmin: b
       </CardHeader>
       <CardContent className="space-y-2">
         {quotes.map((quote, index) => ({ quote, index })).reverse().map(({ quote, index }) => (
-          <MolduraQuoteRow key={`${quote.created_at ?? ""}-${index}`} quote={quote} session={session} quoteIndex={index} isAdmin={isAdmin} />
+          <MolduraQuoteRow key={`${quote.created_at ?? ""}-${index}`} quote={quote} session={session} quoteIndex={index} isAdmin={isAdmin} canManageProducts={canManageProducts} />
         ))}
       </CardContent>
     </Card>
   );
 }
 
-function MolduraQuoteRow({ quote, session, quoteIndex, isAdmin }: { quote: MolduraQuote; session: Session; quoteIndex: number; isAdmin: boolean }) {
+function MolduraQuoteRow({ quote, session, quoteIndex, isAdmin, canManageProducts }: {
+  quote: MolduraQuote; session: Session; quoteIndex: number; isAdmin: boolean; canManageProducts: boolean;
+}) {
   const unit = quote.unit === "metro" ? "m" : "varilla";
   const title = molduraProductTitle(quote);
   return (
@@ -323,6 +335,7 @@ function MolduraQuoteRow({ quote, session, quoteIndex, isAdmin }: { quote: Moldu
         calculatedAmount={quote.total}
         defaultQuantity={quote.quantity}
         isAdmin={isAdmin}
+        canManageProducts={canManageProducts}
       />
     </div>
   );
@@ -784,44 +797,65 @@ function ApprovedQuoteEditor({
   calculatedAmount,
   defaultQuantity,
   isAdmin,
+  canManageProducts,
 }: {
   session: Session;
   approvalKey: string;
   calculatedAmount: number;
   defaultQuantity: number;
   isAdmin: boolean;
+  canManageProducts: boolean;
 }) {
   const queryClient = useQueryClient();
   const approvedAmount = session.approved_quote_amounts[approvalKey];
+  const approvedUsd = session.approved_quote_usd[approvalKey];
+  const nominalAmount = approvedUsd?.amount ?? approvedAmount;
+  const savedRate = approvedUsd?.rate;
   const approvedMode = approvedTaxMode(session, approvalKey);
   const approvedPriceMode = session.approved_quote_price_modes[approvalKey] ?? "total";
   const approvedQuantity = session.approved_quote_quantities[approvalKey] ?? defaultQuantity;
   const approvedNote = session.approved_quote_notes[approvalKey] ?? "";
   const approvedDelivery = session.approved_quote_delivery_terms[approvalKey] ?? "";
   const clientConfirmed = session.confirmed_quote_keys.includes(approvalKey);
-  const [amount, setAmount] = useState(approvedAmount != null ? String(approvedAmount) : "");
+  const [amount, setAmount] = useState(nominalAmount != null ? String(nominalAmount) : "");
+  const [currency, setCurrency] = useState<"UYU" | "USD">(savedRate != null ? "USD" : "UYU");
+  const [rate, setRate] = useState(savedRate != null ? String(savedRate) : "");
   const [taxMode, setTaxMode] = useState<"plus" | "included">(approvedMode);
   const [priceMode, setPriceMode] = useState<"unit" | "total">(approvedPriceMode);
   const [quantity, setQuantity] = useState(String(approvedQuantity));
   const [note, setNote] = useState(approvedNote);
   const [delivery, setDelivery] = useState(approvedDelivery);
   useEffect(() => {
-    setAmount(approvedAmount != null ? String(approvedAmount) : "");
+    setAmount(nominalAmount != null ? String(nominalAmount) : "");
+    setCurrency(savedRate != null ? "USD" : "UYU");
+    setRate(savedRate != null ? String(savedRate) : "");
     setTaxMode(approvedMode);
     setPriceMode(approvedPriceMode);
     setQuantity(String(approvedQuantity));
     setNote(approvedNote);
     setDelivery(approvedDelivery);
-  }, [approvedAmount, approvedMode, approvedNote, approvedDelivery, approvedPriceMode, approvedQuantity, approvalKey, session.id]);
+  }, [nominalAmount, savedRate, approvedMode, approvedNote, approvedDelivery, approvedPriceMode, approvedQuantity, approvalKey, session.id]);
+  const parsed = Math.round(Number(amount.replace(",", ".")) * 100) / 100;
+  const parsedRate = Number(rate.replace(",", "."));
+  const parsedQuantity = Number(quantity.replace(",", "."));
+  const pesos = currency === "USD" ? Math.round(parsed * parsedRate * 100) / 100 : parsed;
+  const canSave = Number.isFinite(parsed) && parsed > 0 && Number.isFinite(pesos) && pesos > 0 &&
+    Number.isFinite(parsedQuantity) && parsedQuantity > 0 && (currency === "UYU" || parsedRate > 0);
   const mutation = useMutation({
-    mutationFn: (value: number) => patchSession(session.id, {
-      approved_quote_amounts: { ...session.approved_quote_amounts, [approvalKey]: value },
-      approved_quote_tax_modes: { ...session.approved_quote_tax_modes, [approvalKey]: taxMode },
-      approved_quote_price_modes: { ...session.approved_quote_price_modes, [approvalKey]: priceMode },
-      approved_quote_quantities: { ...session.approved_quote_quantities, [approvalKey]: Number(quantity) },
-      approved_quote_notes: { ...session.approved_quote_notes, [approvalKey]: note.trim() },
-      approved_quote_delivery_terms: { ...session.approved_quote_delivery_terms, [approvalKey]: delivery.trim() },
-    }),
+    mutationFn: () => {
+      const usd = { ...session.approved_quote_usd };
+      if (currency === "USD") usd[approvalKey] = { amount: parsed, rate: parsedRate };
+      else delete usd[approvalKey];
+      return patchSession(session.id, {
+        approved_quote_amounts: { ...session.approved_quote_amounts, [approvalKey]: pesos },
+        approved_quote_usd: usd,
+        approved_quote_tax_modes: { ...session.approved_quote_tax_modes, [approvalKey]: taxMode },
+        approved_quote_price_modes: { ...session.approved_quote_price_modes, [approvalKey]: priceMode },
+        approved_quote_quantities: { ...session.approved_quote_quantities, [approvalKey]: parsedQuantity },
+        approved_quote_notes: { ...session.approved_quote_notes, [approvalKey]: note.trim() },
+        approved_quote_delivery_terms: { ...session.approved_quote_delivery_terms, [approvalKey]: delivery.trim() },
+      });
+    },
     onSuccess: (updated) => {
       queryClient.setQueryData(qk.session(session.id), updated);
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
@@ -838,29 +872,62 @@ function ApprovedQuoteEditor({
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
     },
   });
-  const parsed = Number(amount.replace(",", "."));
-  const parsedQuantity = Number(quantity.replace(",", "."));
-  const canSave = amount.trim() !== "" && Number.isFinite(parsed) && parsed > 0 && Number.isFinite(parsedQuantity) && parsedQuantity > 0;
+  const removal = useMutation({
+    mutationFn: () => deleteItem({ sessionId: session.id, itemCode: approvalKey.replace(/^item:/, "") }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(qk.session(session.id), updated);
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    },
+  });
 
   return (
-    <div className={`mt-3 rounded-md border p-3 ${approvedAmount ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
+    <div className={`relative mt-3 rounded-md border p-3 ${approvedAmount ? "border-emerald-300 bg-emerald-50" : "border-amber-300 bg-amber-50"}`}>
+      {canManageProducts && !session.order_number && !session.deposit_amount && !session.delivered ? (
+        <Button type="button" variant="ghost" size="icon" className="absolute right-2 top-2 text-destructive"
+          aria-label="Quitar artículo" title="Quitar artículo" disabled={removal.isPending || mutation.isPending}
+          onClick={() => {
+            const detail = session.client_sent ? " La cotización volverá a quedar sin enviar." : "";
+            if (window.confirm(`¿Quitar este artículo de la cotización?${detail}`)) removal.mutate();
+          }}>
+          <X className="size-4" />
+        </Button>
+      ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="pr-10">
           <div className="text-[10px] font-semibold uppercase text-muted-foreground">Precio definitivo avalado</div>
-          <div className="font-bold tabular-nums">{approvedAmount ? `UYU ${fmtUYU(approvedAmount)} ${approvedPriceMode === "unit" ? `unitarios × ${fmtDim(approvedQuantity)}` : "total"} ${approvedTaxLabel(session, approvalKey)}` : "Pendiente de administracion"}</div>
+          <div className="font-bold tabular-nums">{nominalAmount ? `${approvedUsd ? "USD" : "UYU"} ${fmtUYU(nominalAmount)} ${approvedPriceMode === "unit" ? `unitarios × ${fmtDim(approvedQuantity)}` : "total"} ${approvedTaxLabel(session, approvalKey)}` : "Pendiente de administracion"}</div>
+          {approvedUsd && approvedAmount ? <div className="text-xs text-muted-foreground">Equivalente para el flujo: UYU {fmtUYU(approvedAmount)}</div> : null}
           <div className="text-[10px] text-muted-foreground">{calculatedAmount > 0 ? `Cotizador: UYU ${fmtUYU(calculatedAmount)}` : "El cotizador no pudo calcularlo: cargá el importe manualmente."}</div>
           {approvedNote ? <div className="mt-1 text-xs text-foreground">Aclaración: {approvedNote}</div> : null}
           {approvedDelivery ? <div className="mt-1 text-xs text-foreground">Plazo de entrega: {approvedDelivery}</div> : null}
         </div>
         {isAdmin ? (
           <div className="grid w-full min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-3">
+            <div role="group" aria-label="Moneda del importe avalado" className="col-span-full flex gap-2">
+              {(["UYU", "USD"] as const).map((option) => (
+                <Button key={option} type="button" size="sm" variant={option === currency ? "default" : "outline"}
+                  aria-pressed={option === currency} disabled={mutation.isPending}
+                  onClick={() => {
+                    if (option === currency) return;
+                    setCurrency(option);
+                    setAmount((option === "USD") === (savedRate != null) && nominalAmount != null ? String(nominalAmount) : "");
+                  }}>{option === "UYU" ? "$ (UYU)" : "USD"}</Button>
+              ))}
+            </div>
             <Label className="col-span-full grid min-w-0 gap-1.5 text-xs">
-              Importe avalado (UYU)
+              Importe avalado ({currency})
               <Input type="text" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="Precio definitivo" className="h-11 w-full text-lg font-semibold tabular-nums md:text-lg" />
               {amount.trim() && Number.isFinite(parsed) && parsed > 0 ? (
-                <span className="break-words text-base font-semibold tabular-nums">UYU {fmtUYU(parsed)}</span>
+                <span className="break-words text-base font-semibold tabular-nums">{currency} {fmtUYU(parsed)}</span>
               ) : null}
             </Label>
+            {currency === "USD" ? (
+              <Label className="col-span-full grid min-w-0 gap-1.5 text-xs">
+                Tipo de cambio (pesos por USD)
+                <Input inputMode="decimal" value={rate} onChange={(event) => setRate(event.target.value)} placeholder="Ingresá el tipo de cambio acordado" />
+                {canSave ? <span className="text-muted-foreground">Equivalente para señas y pagos: UYU {fmtUYU(pesos)}</span> : null}
+              </Label>
+            ) : null}
             <Label className="grid min-w-0 gap-1.5 text-xs">
               Tipo de precio
               <Select value={priceMode} onValueChange={(value) => setPriceMode(value as "unit" | "total")}>
@@ -893,7 +960,7 @@ function ApprovedQuoteEditor({
               Plazo de entrega
               <Input value={delivery} onChange={(event) => setDelivery(event.target.value)} maxLength={500} placeholder="Ej: 15 días hábiles desde la seña" />
             </Label>
-            <Button type="button" size="sm" className="self-end" disabled={!canSave || mutation.isPending} onClick={() => mutation.mutate(parsed)}>
+            <Button type="button" size="sm" className="self-end" disabled={!canSave || mutation.isPending || removal.isPending} onClick={() => mutation.mutate()}>
               {mutation.isPending ? "Guardando..." : "Avalar"}
             </Button>
           </div>
@@ -926,6 +993,7 @@ function ApprovedQuoteEditor({
       </label>
       {mutation.error ? <div className="mt-2 text-xs text-destructive">{mutation.error.message}</div> : null}
       {confirmationMutation.error ? <div className="mt-2 text-xs text-destructive">{confirmationMutation.error.message}</div> : null}
+      {removal.error ? <div role="alert" className="mt-2 text-xs text-destructive">{removal.error.message}</div> : null}
     </div>
   );
 }
@@ -1420,10 +1488,12 @@ function ItemsList({
   session,
   defaultOpen = false,
   isAdmin,
+  canManageProducts,
 }: {
   session: Session;
   defaultOpen?: boolean;
   isAdmin: boolean;
+  canManageProducts: boolean;
 }) {
   return (
     <section>
@@ -1440,6 +1510,7 @@ function ItemsList({
               calculatedAmount={(it.last_quote?.total_with_hardware ?? it.last_quote?.total ?? 0) * it.quantity}
               defaultQuantity={it.quantity}
               isAdmin={isAdmin}
+              canManageProducts={canManageProducts}
             />
           </div>
         ))}
@@ -1457,7 +1528,7 @@ function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: S
   const hasItems = session.items.length > 0;
   const hasMolduras = (session.moldura_quotes?.length ?? 0) > 0;
   const hasDefinitiveQuote = allProductsApproved(session);
-  const definitiveTotal = approvedQuoteTotal(session);
+  const definitiveTotal = approvedQuoteTotalLabel(session);
   const allOk =
     hasItems &&
     session.items.every((it) => {
@@ -1545,7 +1616,7 @@ function Footer({ grand, session, isAdmin, onSent }: { grand: number; session: S
             {hasDefinitiveQuote ? "Total definitivo avalado" : "Total estimado"}
           </div>
           <div className="text-2xl font-bold tabular-nums">
-            UYU {fmtUYU(hasDefinitiveQuote ? definitiveTotal : grand)}
+            {hasDefinitiveQuote ? definitiveTotal : `UYU ${fmtUYU(grand)}`}
           </div>
           {hasDefinitiveQuote ? <div className="text-xs text-muted-foreground">Calculo tecnico: UYU {fmtUYU(grand)}</div> : null}
           {!allOk && hasItems && (

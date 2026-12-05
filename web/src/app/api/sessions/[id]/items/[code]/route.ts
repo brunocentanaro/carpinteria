@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callPython } from "@/lib/python";
+import { checkQuoteAccess } from "@/lib/quote-access";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -50,15 +51,18 @@ export async function POST(
 
 // DELETE /api/sessions/:id/items/:code
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string; code: string }> },
 ) {
   try {
     const { id, code } = await params;
+    const auth = await checkQuoteAccess(req, id);
+    if (auth instanceof NextResponse) return auth;
     const result = await callPython({
       action: "item_delete",
       session_id: id,
       item_code: code,
+      actor: auth.user,
     });
     return NextResponse.json(result);
   } catch (e: unknown) {

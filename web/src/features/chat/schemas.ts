@@ -129,6 +129,7 @@ export const SessionSchema = z.object({
   final_quote_updated_at: z.string().nullable().default(null),
   final_quote_updated_by: z.string().default(""),
   approved_quote_amounts: z.record(z.string(), z.number()).default({}),
+  approved_quote_usd: z.record(z.string(), z.object({amount: z.number(), rate: z.number()})).default({}),
   approved_quote_tax_modes: z.record(z.string(), z.enum(["plus", "included"])).default({}),
   approved_quote_price_modes: z.record(z.string(), z.enum(["unit", "total"])).default({}),
   approved_quote_quantities: z.record(z.string(), z.number()).default({}),

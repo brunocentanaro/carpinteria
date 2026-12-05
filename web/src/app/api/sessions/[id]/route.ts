@@ -81,6 +81,7 @@ export async function PATCH(
       "client_details_confirmed",
       "final_quote_amount",
       "approved_quote_amounts",
+      "approved_quote_usd",
       "approved_quote_tax_modes",
       "approved_quote_price_modes",
       "approved_quote_quantities",
@@ -113,7 +114,7 @@ export async function PATCH(
       if ("final_quote_amount" in body && auth.area !== "administracion") {
         return NextResponse.json({ error: "Solo administracion puede fijar el presupuesto definitivo" }, { status: 403 });
       }
-      if (("approved_quote_amounts" in body || "approved_quote_tax_modes" in body || "approved_quote_price_modes" in body || "approved_quote_quantities" in body || "approved_quote_notes" in body || "approved_quote_delivery_terms" in body) && auth.area !== "administracion") {
+      if (("approved_quote_amounts" in body || "approved_quote_usd" in body || "approved_quote_tax_modes" in body || "approved_quote_price_modes" in body || "approved_quote_quantities" in body || "approved_quote_notes" in body || "approved_quote_delivery_terms" in body) && auth.area !== "administracion") {
         return NextResponse.json({ error: "Solo administracion puede avalar precios definitivos" }, { status: 403 });
       }
       if ("approval_status" in body && auth.brandId !== "casa" && !isOwnPironeQuote) {

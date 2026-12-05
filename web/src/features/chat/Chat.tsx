@@ -48,6 +48,9 @@ export function Chat() {
   const meQuery = useQuery({ queryKey: ["auth", "me"], queryFn: getAuthMe, staleTime: 5 * 60 * 1000 });
   const isAdmin = meQuery.data?.area === "administracion";
   const isOwner = meQuery.data?.area === "administracion" || !!meQuery.data?.allAccess;
+  const quote = sessionQuery.data;
+  const canManageProducts = !!(quote && meQuery.data && (quote.brand_id === brandId || meQuery.data.allAccess) &&
+    (isAdmin || quote.user_id === meQuery.data.user));
 
   return (
     <div className="flex h-screen min-w-0 overflow-hidden">
@@ -66,7 +69,7 @@ export function Chat() {
           }}
         />
         <aside className="hidden min-w-[480px] flex-1 overflow-y-auto border-l bg-muted/30 xl:block">
-          <QuotationPanel session={sessionQuery.data ?? null} isAdmin={isAdmin} onSent={() => {
+          <QuotationPanel session={quote ?? null} isAdmin={isAdmin} canManageProducts={canManageProducts} onSent={() => {
             if (brandId === "casa" && meQuery.data?.area && pendingView === "send") setPendingView("waiting");
           }} />
         </aside>

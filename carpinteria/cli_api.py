@@ -2497,6 +2497,7 @@ def handle_session_commercial_status(data: dict) -> dict:
             "final_quote_updated_at",
             "final_quote_updated_by",
             "approved_quote_amounts",
+            "approved_quote_usd",
             "approved_quote_tax_modes",
             "approved_quote_price_modes",
             "approved_quote_quantities",
@@ -2608,20 +2609,16 @@ def handle_item_update(data: dict) -> dict:
 
 
 def handle_item_delete(data: dict) -> dict:
-    from carpinteria.quotation_session import get_session
+    from carpinteria.quotation_session import remove_quote_product
 
     sid = str(data.get("session_id") or "")
     code = str(data.get("item_code") or "")
     if not sid or not code:
         return {"error": "missing session_id or item_code"}
-    s = get_session(sid)
-    if s is None:
-        return {"error": "session not found"}
-    before = len(s.items)
-    s.items = [it for it in s.items if it.code.lower() != code.lower()]
-    if len(s.items) == before:
-        return {"error": f"item {code} not found"}
-    s = _save_with_chat_note(s, f"Elimine el item {code} de la cotizacion desde el panel.")
+    try:
+        s = remove_quote_product(sid, code, actor=str(data.get("actor") or ""))
+    except ValueError as exc:
+        return {"error": str(exc)}
     return {"session": s.model_dump(mode="json")}
 
 
@@ -3468,6 +3465,9 @@ def main() -> None:
             result = handle_item_update(data)
         elif action == "item_duplicate":
             result = handle_item_duplicate(data)
+        elif action in {"quote_workfiles", "quote_workfile_upload"}:
+            from carpinteria.quote_workfiles import handle_quote_workfiles
+            result = handle_quote_workfiles(data)
         elif action == "item_delete":
             result = handle_item_delete(data)
         elif action == "piece_set_quantity":

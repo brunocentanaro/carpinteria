@@ -119,6 +119,7 @@ export async function patchSession(
     client_details_confirmed: boolean;
     final_quote_amount: number | null;
     approved_quote_amounts: Record<string, number>;
+    approved_quote_usd: Record<string, { amount: number; rate: number }>;
     approved_quote_tax_modes: Record<string, "plus" | "included">;
     approved_quote_price_modes: Record<string, "unit" | "total">;
     approved_quote_quantities: Record<string, number>;
@@ -359,7 +360,7 @@ export async function updateItem(input: {
 
 export async function deleteItem(input: { sessionId: string; itemCode: string }) {
   return api(
-    `/api/sessions/${input.sessionId}/items/${input.itemCode}`,
+    `/api/sessions/${input.sessionId}/items/${encodeURIComponent(input.itemCode)}`,
     { method: "DELETE" },
     z.object({ session: SessionSchema }),
   ).then((d) => d.session);

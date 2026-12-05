@@ -7,6 +7,7 @@ OpenAI's Responses API — we only remember `last_response_id` here.
 """
 from __future__ import annotations
 
+import math
 import uuid
 import unicodedata
 from datetime import datetime, timezone
@@ -181,6 +182,7 @@ class QuotationSession(BaseModel):
     final_quote_updated_at: datetime | None = None
     final_quote_updated_by: str = ""
     approved_quote_amounts: dict[str, float] = Field(default_factory=dict)
+    approved_quote_usd: dict[str, dict[str, float]] = Field(default_factory=dict)
     approved_quote_tax_modes: dict[str, str] = Field(default_factory=dict)
     approved_quote_price_modes: dict[str, str] = Field(default_factory=dict)
     approved_quote_quantities: dict[str, float] = Field(default_factory=dict)
@@ -439,6 +441,65 @@ def get_session(session_id: str) -> QuotationSession | None:
     if doc is None:
         return None
     return QuotationSession.model_validate(doc)
+
+
+def remove_quote_product(session_id: str, code: str, *, actor: str = "") -> QuotationSession:
+    doc = _coll().find_one({"id": session_id})
+    if not doc:
+        raise ValueError("Cotización no encontrada")
+    if doc.get("order_number") or doc.get("deposit_amount") or doc.get("delivered"):
+        raise ValueError("No se puede quitar un artículo de una orden registrada o con pagos")
+    if code.startswith("moldura:"):
+        index = int(code.split(":", 1)[1])
+        products = list(doc.get("moldura_quotes") or [])
+        if not 0 <= index < len(products):
+            raise ValueError("Producto no encontrado")
+        removed = products.pop(index)
+        field = "moldura_quotes"
+        removed_key = f"moldura:{index}"
+
+        def remap(key):
+            if not key.startswith("moldura:"):
+                return key
+            i = int(key.split(":", 1)[1])
+            return None if i == index else f"moldura:{i - (i > index)}"
+    else:
+        products = list(doc.get("items") or [])
+        index = next((i for i, item in enumerate(products) if str(item.get("code")).lower() == code.lower()), None)
+        if index is None:
+            raise ValueError("Producto no encontrado")
+        removed = products.pop(index)
+        field = "items"
+        removed_key = f"item:{removed['code']}"
+
+        def remap(key):
+            return None if key == removed_key else key
+
+    now = datetime.now(timezone.utc)
+    updates = {
+        field: products, "updated_at": now, "approval_status": "pending",
+        "client_sent": False, "client_accepted": "pending",
+        "confirmed_quote_keys": [],
+        "final_quote_amount": None,
+    }
+    archived_pricing = {}
+    for key in ("approved_quote_amounts", "approved_quote_usd", "approved_quote_tax_modes",
+                "approved_quote_price_modes", "approved_quote_quantities", "approved_quote_notes",
+                "approved_quote_delivery_terms"):
+        values = doc.get(key) or {}
+        updates[key] = {target: value for k, value in values.items() if (target := remap(k)) is not None}
+        if removed_key in values:
+            archived_pricing[key] = values[removed_key]
+    result = _coll().update_one(
+        {"_id": doc["_id"], "updated_at": doc.get("updated_at")},
+        {"$set": updates, "$push": {"removed_quote_products": {
+            "type": field, "product": removed, "pricing": archived_pricing,
+            "removed_at": now, "removed_by": actor,
+        }}},
+    )
+    if not result.modified_count:
+        raise ValueError("La cotización cambió. Recargá antes de quitar el artículo")
+    return get_session(session_id)
 
 
 def save_session(session: QuotationSession) -> None:
@@ -722,6 +783,7 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
         "final_quote_updated_at",
         "final_quote_updated_by",
         "approved_quote_amounts",
+        "approved_quote_usd",
         "approved_quote_tax_modes",
         "approved_quote_price_modes",
         "approved_quote_quantities",
@@ -851,10 +913,26 @@ def update_commercial_status(session_id: str, fields: dict[str, Any]) -> Quotati
             for raw_key, raw_amount in value.items():
                 item_key = str(raw_key or "").strip()
                 amount = float(raw_amount)
-                if not item_key or amount <= 0:
+                if not item_key or not math.isfinite(amount) or amount <= 0:
                     raise ValueError("Cada presupuesto definitivo debe ser mayor a cero")
                 amounts[item_key] = round(amount, 2)
             update[key] = amounts
+        elif key == "approved_quote_usd":
+            if not isinstance(value, dict):
+                raise ValueError("Los importes en USD deben enviarse por producto")
+            usd_amounts = {}
+            for item_key, details in value.items():
+                if item_key not in product_keys or not isinstance(details, dict):
+                    raise ValueError("Importe en USD sin producto válido")
+                amount = float(details.get("amount") or 0)
+                rate = float(details.get("rate") or 0)
+                equivalent = float(approved_amounts.get(item_key) or 0)
+                if not all(math.isfinite(number) and number > 0 for number in (amount, rate, equivalent)):
+                    raise ValueError("Ingresá un importe en USD y un tipo de cambio mayores a cero")
+                if abs(equivalent - amount * rate) > 0.005001:
+                    raise ValueError("El importe en USD no coincide con su equivalente en pesos")
+                usd_amounts[item_key] = {"amount": amount, "rate": rate}
+            update[key] = usd_amounts
         elif key == "approved_quote_tax_modes":
             if not isinstance(value, dict):
                 raise ValueError("El tratamiento de IVA debe enviarse por producto")
