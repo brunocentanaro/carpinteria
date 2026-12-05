@@ -4,6 +4,33 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 
+# Reinicio de las dos bandejas de La Casa del Carpintero, 05/12/2026
+# 19:24 en Uruguay. El corte no altera el estado comercial ni el histórico.
+CASA_QUEUE_RESET_AT = datetime(2026, 12, 5, 22, 24, 46, tzinfo=timezone.utc)
+
+
+def _queue_timestamp(value):
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _after_casa_queue_reset(doc: dict, *event_fields: str) -> bool:
+    if doc.get('brand_id', 'casa') != 'casa':
+        return True
+    # created_at covers old records without a recorded price/order event.
+    # Do not use updated_at: any unrelated edit would revive old work.
+    return any(
+        (event := _queue_timestamp(doc.get(field))) is not None and event >= CASA_QUEUE_RESET_AT
+        for field in ('created_at', *event_fields)
+    )
+
+
 def _normalized(text: str) -> str:
     return ''.join(c for c in unicodedata.normalize('NFKD', text.casefold()) if not unicodedata.combining(c))
 
@@ -55,7 +82,10 @@ def needs_pricing(doc: dict) -> bool:
 
 
 def needs_sending(doc: dict) -> bool:
-    return not doc.get('send_queue_archived_at') and not _before_pricing_cutoff(doc) and pricing_status(doc) == 'priced'
+    return (not doc.get('send_queue_archived_at')
+            and _after_casa_queue_reset(doc, 'approved_quotes_updated_at', 'final_quote_updated_at')
+            and not _before_pricing_cutoff(doc)
+            and pricing_status(doc) == 'priced')
 
 
 def waiting_for_customer(doc: dict, now: datetime) -> bool:
@@ -82,7 +112,8 @@ def order_in_progress(doc: dict) -> bool:
     has_order = bool(str(doc.get('order_number') or '').strip())
     has_deposit = (doc.get('deposit_amount') or 0) > 0
     closed = doc.get('ready_to_deliver') and doc.get('delivered') and doc.get('final_payment_amount') is not None
-    return has_order and has_deposit and not closed and not doc.get('order_queue_archived_at')
+    return (has_order and has_deposit and not closed and not doc.get('order_queue_archived_at')
+            and _after_casa_queue_reset(doc, 'order_created_at'))
 
 
 def _needs_pricing(doc: dict) -> bool:

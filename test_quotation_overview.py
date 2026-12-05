@@ -2,14 +2,14 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from carpinteria.quotation_overview import request_label, needs_pricing, order_in_progress, pricing_status, waiting_for_customer
+from carpinteria.quotation_overview import CASA_QUEUE_RESET_AT, request_label, needs_pricing, order_in_progress, pricing_status, waiting_for_customer
 from carpinteria import quotation_session as sessions
 from carpinteria.cli_api import handle_session_list
 
 
 class QuotationOverviewTests(unittest.TestCase):
     def test_order_stays_in_progress_until_ready_delivered_and_paid(self):
-        order = {'id': 'open', 'deposit_amount': 50, 'order_number': '00124'}
+        order = {'id': 'open', 'deposit_amount': 50, 'order_number': '00124', 'order_created_at': CASA_QUEUE_RESET_AT}
         ready = {**order, 'id': 'ready', 'ready_to_deliver': True}
         delivered = {**ready, 'id': 'delivered', 'delivered': True}
         closed = {**delivered, 'id': 'closed', 'final_payment_amount': 0}
@@ -28,6 +28,7 @@ class QuotationOverviewTests(unittest.TestCase):
 
     def test_marking_sent_moves_quote_to_waiting_list(self):
         doc = {'id': 'quote', 'brand_id': 'casa', 'approval_status': 'approved',
+               'created_at': CASA_QUEUE_RESET_AT,
                'client_details_confirmed': True, 'items': [{'code': 'P1'}],
                'approved_quote_amounts': {'item:P1': 100}}
         coll = MagicMock()
@@ -169,7 +170,7 @@ class QuotationOverviewTests(unittest.TestCase):
         self.assertTrue(row['needs_pricing'])
 
     def test_complete_price_moves_to_unsent_before_order_approval(self):
-        doc = {'id': 'quote', 'items': [{'code': 'P1'}, {'code': 'P2'}],
+        doc = {'id': 'quote', 'created_at': CASA_QUEUE_RESET_AT, 'items': [{'code': 'P1'}, {'code': 'P2'}],
                'approval_status': 'pending', 'approved_quote_amounts': {'item:P1': 100}}
         params = {'user_id': 'felipe', 'brand_id': 'casa', 'area': 'personal'}
         coll = MagicMock()
@@ -197,6 +198,25 @@ class QuotationOverviewTests(unittest.TestCase):
         coll.find.return_value.sort.return_value = docs
         with patch.object(sessions, '_coll', return_value=coll):
             self.assertEqual(sessions.list_sessions(unsent_only=True), [])
+
+    def test_casa_queue_counts_start_at_zero_without_losing_backlog(self):
+        old = CASA_QUEUE_RESET_AT - timedelta(seconds=1)
+        quotes = [{'id': f'quote-{i}', 'brand_id': 'casa', 'created_at': old, 'final_quote_amount': 100} for i in range(140)]
+        orders = [{'id': f'order-{i}', 'brand_id': 'casa', 'created_at': old,
+                   'order_number': str(i), 'order_created_at': old, 'deposit_amount': 50} for i in range(5)]
+        rows = quotes + orders
+        coll = MagicMock()
+        coll.find.return_value.sort.return_value = rows
+        params = {'brand_id': 'casa', 'area': 'administracion'}
+        with patch.object(sessions, '_coll', return_value=coll):
+            self.assertEqual(handle_session_list({**params, 'unsent_only': True})['pending_count'], 0)
+            self.assertEqual(handle_session_list({**params, 'in_progress_only': True})['pending_count'], 0)
+            self.assertEqual(len(sessions.list_sessions(brand_id='casa', limit=None)), 145)
+            quotes[0]['approved_quotes_updated_at'] = CASA_QUEUE_RESET_AT
+            orders[0]['order_created_at'] = CASA_QUEUE_RESET_AT
+            self.assertEqual(handle_session_list({**params, 'unsent_only': True})['pending_count'], 1)
+            self.assertEqual(handle_session_list({**params, 'in_progress_only': True})['pending_count'], 1)
+        coll.update_one.assert_not_called()
 
 
 if __name__ == '__main__':
